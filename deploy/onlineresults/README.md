@@ -97,9 +97,23 @@ their ordinary organized layout and automatic monthless aliases.
 The operator must build a **private staged mount tree**: bind `.events` as the
 view root, then bind the untouched original public event directory onto the
 view's `<season>/<slug>` placeholder. A child bind belongs only to that SFTP view,
-not to the host `.events` path (which must remain empty for verification). After
-an isolated mount-namespace test, atomically recursive-bind the complete staged
-view over `/srv/sftp/html`; do not expose an intermediate empty live path or
+not to the host `.events` path (which must remain empty for verification).
+
+**Mandatory propagation gate before any overlay:** run
+`mount --make-rprivate /srv/sftp/html` on the existing SFTP home mount first.
+It may inherit the root filesystem's shared peer group; overlaying such a mount
+can propagate the new view back onto `/var/www/html` and hide the public PHP
+controller. Also run `mount --make-rprivate <staged-view>` **after all child binds
+are attached**, immediately before recursive-binding the staged view onto the
+home mount: a child bind can inherit shared propagation from its source even
+when its parent was already private. Inspect `findmnt -R` and propagation fields
+for both trees, including every child. Require no shared/master peer dependency.
+Persist **both** parent and live child bind entries with `bind,private` options
+and correct parent-before-child ordering; validate resulting mount propagation
+after boot, not merely the text in `/etc/fstab`.
+
+After the isolated shared-peer regression test below, atomically recursive-bind
+the complete staged view over `/srv/sftp/html`; do not expose an intermediate empty live path or
 discard open descriptors with a lazy unmount. Existing live descriptors and new
 absolute SFTP paths must all resolve to the original source device/inode.
 Persist both parent and child binds with correct systemd/fstab ordering. Prove
@@ -112,6 +126,29 @@ and actual SFTP/HTTP/mount checks. After the event finishes, plan its separate
 reviewed migration; never remove a passthrough exception or mount while writers
 still use it. Configuration plans and backup restore instructions must retain
 the exception until that later migration completes.
+
+### Isolated mount regression recipe
+
+This is an operator-only privileged test in a disposable `unshare --mount`
+namespace, never part of ordinary unit tests and never against production paths.
+Use a fresh temporary tree with a self-bind-mounted `public` root containing a
+`controller.php` sentinel, an `events` subtree and a real `season/live` source.
+Mark that temporary public mount shared, then bind it onto temporary `home` so
+the old home deliberately shares the public peer group. Confirm `findmnt` shows
+the shared relationship; this reproduces the dangerous precondition.
+
+Open descriptors to old home and live source, record source device/inode and
+sentinel bytes. Make the old temporary home recursively private **before** its
+overlay. Bind `public/events` onto temporary `stage`, attach the separate original
+live source at `stage/season/live`, and make the complete stage recursively
+private **after** attaching that child. Recursive-bind stage over temporary home.
+Assert the public controller sentinel is still visible and byte-identical;
+public/events' placeholder is still empty; old descriptors, original live source
+and new absolute home live path share the same device/inode; writes through each
+live path remain visible through the others. Check recursive propagation is
+private on stage and home. Verify unmounting stage does not affect the new home
+or public root. Exit the isolated namespace before removing its temporary tree.
+Any failed assertion blocks the real cutover.
 
 `verify` compares migration-time data, so it will intentionally fail after real
 uploads modify events. Use it during the frozen cutover window. The runtime
