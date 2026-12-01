@@ -7,6 +7,7 @@ MainStream streaming platform (streaming.mainstreamfs.ru): FastAPI backend with 
 - Backend: `backend/app/`; migrations: `backend/alembic/`; tests: `backend/tests/`.
 - Frontend: `frontend/src/`; nginx/deploy: `nginx/`, `deploy/`; local infra: `docker-compose.yml`.
 - Runtime state: PostgreSQL `streaming`, `backend/uploads/`.
+- Shared host infrastructure: `deploy/onlineresults/` owns versioned SFTP result-storage migration and automatic monthless URL aliases; actual event contents/plans stay outside Git. Runbook: `deploy/onlineresults/README.md`. The daily host backup covers `/var/www/html` including hidden `.events`.
 
 # Commands
 - Backend test: `(cd backend; python -m pytest)`

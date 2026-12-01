@@ -1,0 +1,119 @@
+# Online results: migration 001 and SFTP publication
+
+Shared Mainstream infrastructure on `31.128.41.221:2222`; independent of the
+streaming application's Python environment. Uses Linux and Python 3.11+ stdlib.
+No live event contents, inventories, date overrides or migration plans belong in
+Git. Use root-only external operational files and independent verified backups.
+
+## Storage and stable URLs
+
+Real event directories live at
+`/var/www/html/.events/<July–June season>/<month>/<original slug>`.
+Month names are `01-Январь`, `02-Февраль`, `03-Март`, `04-Апрель`, `05-Май`,
+`06-Июнь`, `07-Июль`, `08-Август`, `09-Сентябрь`, `10-Октябрь`, `11-Ноябрь`,
+`12-Декабрь`. Dates from January–June belong to the season starting the previous
+year. Multi-day names such as `2026-11-1415_event` use the first day.
+
+Public relative symlinks expose both `/slug/` and `/season/slug/` without months.
+An original wrong-season URL is retained as an additional alias. Existing root
+assets, PHP, styles, fonts and loose results stay at their original public paths;
+the SFTP view excludes them. The existing PHP catalog traverses season aliases;
+its root-symlink skip and legacy redirect maps must remain intact. Nginx must
+deny direct dot-path requests such as `/.events/...`; test this explicitly.
+
+The SFTP chroot stays `/srv/sftp`, initial directory `/html`, but its bind mount
+must point to `/var/www/html/.events`. Keep storage and season directories owned
+by root:`www-data`, mode `2755`, all twelve month directories mode `2775`.
+Accounts `main` and `nastya` need `www-data` membership and upload umask `0002`.
+Disable SFTP `symlink` and `hardlink` requests for these accounts with the
+supported `internal-sftp -P symlink,hardlink` option; verify ordinary upload,
+rename and unlink still work. A periodic scanner cannot prevent a malicious
+symlink being followed by HTTP between scans, so this is a required access gate.
+Verify existing event file ownership/ACLs allow both users to edit results;
+publisher preserves event contents and does not recursively change file modes.
+Users may create event folders inside months, but cannot create season/month
+folders or upload root assets through SFTP. Prepare a future season explicitly
+with `publisher.py prepare-season --season 2027-2028`.
+
+## Plan, backup, apply and verify
+
+1. Coordinate a quiet window with operators. Active calculator/SFTP writers and
+   sessions must be paused before the final backup/plan and remain paused through
+   cutover. A publisher lock cannot freeze external writers. Do not cut over live
+   competition uploads or use a lazy unmount to leave old sessions writing into
+   the previous mount. No migration starts without a fresh verified independent
+   backup of all public contents, metadata/ACLs, nginx/SSH/fstab and catalog files,
+   and a checked restore path. The shared `mainstream-backup` includes hidden
+   `.events` inside `/var/www/html`; verify extracted sample aliases and content.
+2. Resolve malformed/undated event names from the inventory and actual event
+   contents using an external JSON map. Values are ISO dates or objects such as
+   `{"date":"2026-05-30","canonical":false}`. `canonical:false` retains only
+   the original URL, keeping previously catalog-hidden events from acquiring
+   new root/season cards. Nested legacy sources up to two levels are supported.
+   Do not guess historical dates or store production-specific overrides in Git.
+3. Generate an immutable plan (umask `0077`) with
+   `python3 publisher.py plan --overrides /protected/dates.json > /protected/plan001.json`.
+   Planning is read-only and creates no lock or storage folders. The plan holds
+   original paths/aliases, dates, target layout and compact per-event SHA256,
+   file counts and byte counts. Retain the detailed original inventory with the
+   backup. Inspect every source/alias, entry count and collision result.
+4. Run `python3 publisher.py apply --plan /protected/plan001.json --dry-run`.
+   After independent review and backup gates pass, run the same command without
+   `--dry-run`, then `verify --plan /protected/plan001.json`. Apply checks all
+   sources first, moves directories with atomic `RENAME_NOREPLACE`, and creates
+   relative symlinks without replacing any existing path. Interrupted applies
+   can resume only when stored contents still match the immutable manifest.
+   Event names/aliases/targets cannot collide. Symlinks and special files inside
+   event uploads are rejected. Failures leave data in place for investigation;
+   there is no automatic deletion, overwrite or rollback.
+5. Before reopening writers, switch and persist the SFTP bind mount, confirm SSH
+   chroot/initial directory and root/month write permissions, install publication
+   below, and test old URLs, a wrong-season alias, canonical monthless URLs and
+   original hidden-catalog URLs. Compare original event hashes/counts, root
+   assets, loose files, existing catalog and redirects. Verify direct storage
+   requests return forbidden/not-found. Test a new empty synthetic event folder,
+   alias creation within five seconds, and subsequently uploaded HTML/assets.
+   Avoid publishing test competition content to an operator-facing catalog.
+
+`verify` compares migration-time data, so it will intentionally fail after real
+uploads modify events. Use it during the frozen cutover window. The runtime
+publisher validates layout, dates, collisions and uploaded symlinks but does not
+rehash every content file. It never removes aliases or event directories. If a
+folder is renamed/deleted, old aliases remain; an operator must review affected
+public URLs rather than silently deleting them. Invalid/incomplete directory
+names fail the entire publication pass before new aliases are created.
+
+## Install publication
+
+Install `publisher.py` root-owned `0755` at
+`/usr/local/lib/onlineresults/publisher.py`. Keep the reviewed external plan at
+`/etc/onlineresults/plan001.json` (root-only `0600`, parent `0700`). This permanent
+plan supplies date exceptions and original-only catalog policy for legacy names;
+the shared backup requires and archives this plan and installed publisher as soon
+as `.events` exists. Missing recovery metadata fails the backup. Install these
+before migration and verify their archive contents. Install the service/timer under
+`/etc/systemd/system`, run `systemctl daemon-reload`, manually start and check
+`onlineresults-publisher.service`, then enable
+`systemctl enable --now onlineresults-publisher.timer`. Check journal failures
+and actual alias creation, not merely timer activation. No new Python packages
+or application restart are needed. Both migration and timer use the same flock
+at `/run/lock/onlineresults-publisher.lock`; overrides cannot be changed by SFTP.
+
+## Restore
+
+Before uploads resume, a failed cutover can be recovered in a frozen window from
+the verified backup: restore the previous mount/config and reviewed original
+directory layout/metadata, then verify every old URL. Inspect moved data and
+relative links before any manual recovery; never overwrite competing paths.
+After writers reopen, do not restore an old complete tree over newer results.
+Keep the current state, preserve both versions, plan a merge under a new quiet
+window and validate contents and URLs independently. Stop the publication timer
+during any recovery and retain the immutable migration plan and verified backup.
+
+## Tests
+
+On Linux: `cd deploy/onlineresults && python3 -m unittest -v test_publisher`.
+All fixtures use temporary synthetic directories; they exercise byte preservation,
+old/wrong-season/original-only aliases, empty uploads, multi-day dates, atomic
+no-overwrite moves, idempotency/resume, collisions, source changes, symlink/path
+escape rejection, permission layout and mutation-free dry-run.

@@ -80,6 +80,12 @@ sources=(
     root/.config/cursor
     root/.cursor/cli-config.json
 )
+# Organized result storage depends on its reviewed date/alias plan and publisher.
+# Once enabled, missing recovery metadata must fail rather than be skipped.
+if [[ -e /var/www/html/.events || -L /var/www/html/.events ]]; then
+    sources+=(etc/onlineresults/plan001.json usr/local/lib/onlineresults)
+    test -f /usr/local/lib/onlineresults/publisher.py
+fi
 # Include deployment configs, additional uploads and service scripts if present.
 for optional in opt/tshedule/.env opt/judges_bot_v2/uploads \
     opt/streaming/deploy opt/tshedule/deploy usr/local/bin etc/default \
