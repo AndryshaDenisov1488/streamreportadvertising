@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import publisher as p
 
@@ -206,6 +207,94 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(lock_path.exists())
         self.assertTrue((self.root / '2026-11-14_event').is_dir())
+
+    def test_passthrough_is_never_hashed_moved_or_modified(self):
+        past = self.event('2026-2027/2026-11-14_past')
+        live = self.event('2026-2027/2026-12-01_live')
+        season = live.parent
+        season.chmod(0o2775)
+        original_live = live.stat()
+        original_parent = season.stat()
+        original_fingerprint = p.fingerprint
+        def guarded(path):
+            if path == live or live in path.parents:
+                self.fail('Excluded live event was hashed')
+            return original_fingerprint(path)
+        with patch.object(p, 'fingerprint', side_effect=guarded):
+            plan = p.make_plan(self.root, exclude_sources=['2026-2027/2026-12-01_live'])
+            self.assertEqual(len(plan['entries']), 1)
+            self.assertNotIn('manifest', plan['passthrough'][0])
+            p.apply(self.root, plan)
+            (live / 'live.json').write_bytes(b'current updates continue')
+            with patch.object(p, 'reject_links', wraps=p.reject_links) as scanned:
+                p.publish(self.root, plan)
+                self.assertNotIn(live, [call.args[0] for call in scanned.call_args_list])
+            p.verify(self.root, plan)
+        self.assertEqual(live.stat().st_ino, original_live.st_ino)
+        self.assertEqual(live.stat().st_dev, original_live.st_dev)
+        self.assertEqual(live.stat().st_mode, original_live.st_mode)
+        self.assertEqual(live.stat().st_uid, original_live.st_uid)
+        self.assertEqual(season.stat().st_mode, original_parent.st_mode)
+        self.assertEqual(season.stat().st_uid, original_parent.st_uid)
+        self.assertFalse(live.is_symlink())
+        self.assertFalse((self.root / '2026-12-01_live').exists())
+        placeholder = self.root / '.events/2026-2027/2026-12-01_live'
+        self.assertTrue(placeholder.is_dir())
+        self.assertEqual(list(placeholder.iterdir()), [])
+        self.assertEqual(stat_mode(placeholder), 0o555)
+        self.new_event('2026-12-02_next')
+        self.assertEqual(p.publish(self.root, plan), 2)
+        self.assertTrue((self.root / '2026-12-02_next').is_symlink())
+
+    def test_passthrough_populated_or_symlink_placeholder_fails(self):
+        self.event('2026-2027/2026-12-01_live')
+        plan = p.make_plan(self.root, exclude_sources=['2026-2027/2026-12-01_live'])
+        p.apply(self.root, plan)
+        placeholder = self.root / '.events/2026-2027/2026-12-01_live'
+        (placeholder / 'unexpected').write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            p.publish(self.root, plan)
+        self.assertEqual((placeholder / 'unexpected').read_bytes(), b'keep')
+        (placeholder / 'unexpected').unlink()
+        placeholder.rmdir()
+        placeholder.symlink_to(self.root / '2026-2027/2026-12-01_live', target_is_directory=True)
+        with self.assertRaises(ValueError):
+            p.apply(self.root, plan)
+
+    def test_passthrough_rejects_source_alias_and_bad_exclusions(self):
+        live = self.event('2026-2027/2026-12-01_live')
+        for excluded in ('../escape', 'fonts', '2026-2027/missing', '2025-2026/2026-12-01_live'):
+            with self.assertRaises(ValueError):
+                p.make_plan(self.root, exclude_sources=[excluded])
+        plan = p.make_plan(self.root, exclude_sources=['2026-2027/2026-12-01_live'])
+        mutated = copy.deepcopy(plan)
+        mutated['passthrough'].append(copy.deepcopy(mutated['passthrough'][0]))
+        with self.assertRaises(ValueError):
+            p.apply(self.root, mutated)
+        live.rename(live.with_name('original'))
+        live.symlink_to(live.with_name('original'), target_is_directory=True)
+        with self.assertRaises(ValueError):
+            p.preflight(self.root, plan)
+
+    def test_reserved_passthrough_slug_cannot_publish_from_month(self):
+        self.event('2026-2027/2026-12-01_live')
+        plan = p.make_plan(self.root, exclude_sources=['2026-2027/2026-12-01_live'])
+        p.apply(self.root, plan)
+        self.new_event()
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            p.publish(self.root, plan)
+        self.assertFalse((self.root / '2026-12-01_live').exists())
+
+    def test_existing_alias_parent_attributes_preserved(self):
+        self.new_event()
+        parent = self.root / '2026-2027'
+        parent.mkdir(mode=0o2775)
+        parent.chmod(0o2775)
+        before = parent.stat()
+        p.publish(self.root)
+        after = parent.stat()
+        self.assertEqual((before.st_mode, before.st_uid, before.st_gid),
+                         (after.st_mode, after.st_uid, after.st_gid))
 
 
 def stat_mode(path):

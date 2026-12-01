@@ -106,9 +106,12 @@ def reject_links(path):
                 fail(f'Symlinks and special files are not allowed in events: {item}')
 
 
-def make_plan(root, overrides=None):
+def make_plan(root, overrides=None, exclude_sources=None):
     """Plan only dated root folders and season children; leave assets untouched."""
     overrides = overrides or {}
+    excluded = set(exclude_sources or [])
+    if len(excluded) != len(exclude_sources or []):
+        fail('Duplicate excluded source')
     sources = []
     for item in sorted(root.iterdir()):
         if item.name.startswith('.') or not item.is_dir() or item.is_symlink():
@@ -129,9 +132,15 @@ def make_plan(root, overrides=None):
         if source not in sources:
             sources.append(source)
     entries = []
+    passthrough = []
     used_overrides = set()
     for source in sources:
         name = source.relative_to(root).as_posix()
+        if name in excluded:
+            day = event_date(source.name)
+            passthrough.append({'source': name, 'date': day.isoformat(),
+                                'season': season_for(day), 'slug': source.name})
+            continue  # Do not hash, traverse, move, chmod or publish the live source.
         settings = overrides.get(name)
         override = settings.get('date') if isinstance(settings, dict) else settings
         canonical = settings.get('canonical', True) if isinstance(settings, dict) else True
@@ -146,7 +155,10 @@ def make_plan(root, overrides=None):
                         'manifest': fingerprint(source)})
     if set(overrides) != used_overrides:
         fail(f'Unused date overrides: {sorted(set(overrides) - used_overrides)}')
-    plan = {'version': VERSION, 'root': str(root), 'entries': entries}
+    if {entry['source'] for entry in passthrough} != excluded:
+        fail('Excluded source is absent or not a real event directory')
+    plan = {'version': VERSION, 'root': str(root), 'entries': entries,
+            'passthrough': passthrough}
     validate_plan(root, plan)
     preflight(root, plan)
     return plan
@@ -182,6 +194,24 @@ def validate_plan(root, plan):
     for source in seen_sources:
         if any(str(parent) in seen_sources for parent in relative(source).parents if str(parent) != '.'):
             fail('Overlapping source directories')
+    for entry in plan.get('passthrough', []):
+        source = relative(entry['source'])
+        day = event_date(entry['slug'])
+        if (len(source.parts) != 2 or source.name != entry['slug']
+                or source.parts[0] != season_for(day)
+                or entry['season'] != season_for(day) or entry['date'] != day.isoformat()):
+            fail('Passthrough must be an original season/dated-event directory')
+        if source.as_posix() in seen_sources or entry['slug'] in seen_slugs:
+            fail('Passthrough source/slug overlaps another event')
+        if any(source.as_posix() == alias or source.as_posix().startswith(alias + '/')
+               or alias.startswith(source.as_posix() + '/') for alias in seen_aliases):
+            fail('Passthrough overlaps an alias')
+        if any(source.as_posix().startswith(other + '/') or other.startswith(source.as_posix() + '/')
+               for other in seen_sources):
+            fail('Passthrough overlaps another source')
+        seen_sources.add(source.as_posix())
+        seen_slugs.add(entry['slug'])
+        seen_aliases.add(source.as_posix())
     # A top-level alias must never double as a parent season directory.
     for entry in plan['entries']:
         if valid_season(entry['slug']):
@@ -203,9 +233,30 @@ def managed_link(alias, target):
     return alias.is_symlink() and os.readlink(alias) == os.path.relpath(target, alias.parent)
 
 
+def check_passthrough(root, plan, require_placeholder=False):
+    """Only stat the original live directory; never descend into its contents."""
+    for entry in plan.get('passthrough', []):
+        source = root / entry['source']
+        assert_parents(root, source)
+        real_directory(source)
+        placeholder = root / '.events' / entry['season'] / entry['slug']
+        assert_parents(root, placeholder)
+        if placeholder.exists() or placeholder.is_symlink():
+            real_directory(placeholder)
+            if placeholder.stat().st_uid != 0:
+                fail(f'Passthrough placeholder must be root-owned: {placeholder}')
+            if placeholder.stat().st_mode & 0o022:
+                fail(f'Passthrough placeholder must not be writable by SFTP users: {placeholder}')
+            if next(placeholder.iterdir(), None) is not None:
+                fail(f'Passthrough placeholder must be empty: {placeholder}')
+        elif require_placeholder:
+            fail(f'Missing passthrough placeholder: {placeholder}')
+
+
 def preflight(root, plan):
     """Check every entry before making any change; support interrupted applies."""
     validate_plan(root, plan)
+    check_passthrough(root, plan)
     for entry in plan['entries']:
         source, target = root / entry['source'], target_for(root, entry)
         assert_parents(root, target)
@@ -263,13 +314,20 @@ def publish_alias(root, value, target):
     if alias.exists() or alias.is_symlink():
         fail(f'Public alias collision: {alias}')
     if alias.parent != root:
-        directory(alias.parent, 0o755)
+        # Existing public season/container may still have active SFTP writers.
+        # Never change its mode, owner or setgid bit during alias publication.
+        if not alias.parent.exists():
+            alias.parent.mkdir(mode=0o755)
+        real_directory(alias.parent)
     # symlink fails with EEXIST on a concurrent writer; it never replaces files.
     alias.symlink_to(os.path.relpath(target, alias.parent), target_is_directory=True)
 
 
 def apply(root, plan, gid=None):
     preflight(root, plan)
+    for entry in plan.get('passthrough', []):
+        prepare_season(root, entry['season'], gid)
+        directory(root / '.events' / entry['season'] / entry['slug'], 0o555, gid)
     for entry in plan['entries']:
         prepare_season(root, entry['season'], gid)
         source, target = root / entry['source'], target_for(root, entry)
@@ -282,6 +340,7 @@ def apply(root, plan, gid=None):
 
 def verify(root, plan):
     validate_plan(root, plan)
+    check_passthrough(root, plan, require_placeholder=True)
     for entry in plan['entries']:
         target = target_for(root, entry)
         assert_parents(root, target)
@@ -300,18 +359,22 @@ def publish(root, plan=None, gid=None, dry_run=False):
     legacy = {}
     if plan:
         validate_plan(root, plan)
+        check_passthrough(root, plan, require_placeholder=True)
         for entry in plan['entries']:
             overrides[(entry['season'], entry['month'], entry['slug'])] = entry['date']
             legacy[(entry['season'], entry['month'], entry['slug'])] = entry['aliases']
     storage = root / '.events'
     real_directory(storage)
-    candidates, slugs = [], set()
+    passthrough = {(entry['season'], entry['slug']) for entry in (plan or {}).get('passthrough', [])}
+    candidates, slugs = [], {slug for _, slug in passthrough}
     for season in sorted(storage.iterdir()):
         real_directory(season)
         if not valid_season(season.name):
             fail(f'Invalid storage season: {season}')
         for month in sorted(season.iterdir()):
             real_directory(month)
+            if (season.name, month.name) in passthrough:
+                continue  # Empty host placeholder; SFTP view gets a separate child bind.
             if month.name not in MONTH_DIRS:
                 fail(f'Invalid month folder: {month}')
             for event in sorted(month.iterdir()):
@@ -355,11 +418,15 @@ def main():
     parser.add_argument('--root', default='/var/www/html')
     parser.add_argument('--plan', help='Protected external migration plan JSON')
     parser.add_argument('--overrides', help='JSON map of original paths to ISO dates')
+    parser.add_argument('--exclude-source', action='append', default=[],
+                        help='Keep this original season/event live; repeatable, no content traversal')
     parser.add_argument('--lock', default='/run/lock/onlineresults-publisher.lock')
     parser.add_argument('--group', default='www-data')
     parser.add_argument('--season', help='July–June season for prepare-season, e.g. 2027-2028')
     parser.add_argument('--dry-run', action='store_true', help='Validate without filesystem mutations')
     args = parser.parse_args()
+    if args.exclude_source and args.command != 'plan':
+        parser.error('--exclude-source is only valid when generating a new plan')
     root = root_path(args.root)
     import grp
     gid = grp.getgrnam(args.group).gr_gid
@@ -378,7 +445,7 @@ def main():
             return
         if args.command == 'plan':
             overrides = json.loads(Path(args.overrides).read_text()) if args.overrides else {}
-            print(json.dumps(make_plan(root, overrides), ensure_ascii=False, indent=2))
+            print(json.dumps(make_plan(root, overrides, args.exclude_source), ensure_ascii=False, indent=2))
             return
         plan = json.loads(Path(args.plan).read_text()) if args.plan else None
         if args.command in ('apply', 'verify') and plan is None:

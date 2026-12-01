@@ -37,9 +37,11 @@ with `publisher.py prepare-season --season 2027-2028`.
 
 ## Plan, backup, apply and verify
 
-1. Coordinate a quiet window with operators. Active calculator/SFTP writers and
-   sessions must be paused before the final backup/plan and remain paused through
-   cutover. A publisher lock cannot freeze external writers. Do not cut over live
+1. Coordinate a quiet window for the events being moved. Their calculator/SFTP
+   writers must be paused before the final backup/plan and through cutover. The
+   live passthrough procedure below can explicitly exclude an active event from
+   all content traversal/moves. A publisher lock cannot freeze external writers.
+   Without a tested passthrough mount, do not cut over live
    competition uploads or use a lazy unmount to leave old sessions writing into
    the previous mount. No migration starts without a fresh verified independent
    backup of all public contents, metadata/ACLs, nginx/SSH/fstab and catalog files,
@@ -74,6 +76,42 @@ with `publisher.py prepare-season --season 2027-2028`.
    requests return forbidden/not-found. Test a new empty synthetic event folder,
    alias creation within five seconds, and subsequently uploaded HTML/assets.
    Avoid publishing test competition content to an operator-facing catalog.
+
+## Phase 1: retain an active event at its original path
+
+Planning accepts repeatable `--exclude-source <season>/<dated-slug>` arguments.
+Each excluded source must be an existing real directory in its date-derived
+season. It is recorded under `passthrough` as source/date/season/slug, without a
+content hash. Planning, migration, verification and publication never traverse,
+move or chmod that source. Duplicate sources/slugs, overlaps with moved events
+or public aliases, unsafe paths and symlink sources fail closed.
+
+Apply creates a root-owned empty read-only `0555` placeholder at
+`.events/<season>/<slug>`. This is the only permitted non-month entry at a storage
+season root. Publisher validates and skips the known placeholder without reading
+live contents. Unexpected, populated, writable or symlink placeholders fail.
+It does not create a new alias for the excluded event; the old public physical
+directory and its inode/permissions remain intact. Months and new events keep
+their ordinary organized layout and automatic monthless aliases.
+
+The operator must build a **private staged mount tree**: bind `.events` as the
+view root, then bind the untouched original public event directory onto the
+view's `<season>/<slug>` placeholder. A child bind belongs only to that SFTP view,
+not to the host `.events` path (which must remain empty for verification). After
+an isolated mount-namespace test, atomically recursive-bind the complete staged
+view over `/srv/sftp/html`; do not expose an intermediate empty live path or
+discard open descriptors with a lazy unmount. Existing live descriptors and new
+absolute SFTP paths must all resolve to the original source device/inode.
+Persist both parent and child binds with correct systemd/fstab ordering. Prove
+live heartbeat continuity, contents and ownership/modes before and after the
+switch. Resume/new connections must use the unchanged live relative path.
+
+This procedure does not pause or move the excluded live source. It still
+requires verified backups, stable non-excluded event contents, independent review
+and actual SFTP/HTTP/mount checks. After the event finishes, plan its separate
+reviewed migration; never remove a passthrough exception or mount while writers
+still use it. Configuration plans and backup restore instructions must retain
+the exception until that later migration completes.
 
 `verify` compares migration-time data, so it will intentionally fail after real
 uploads modify events. Use it during the frozen cutover window. The runtime
