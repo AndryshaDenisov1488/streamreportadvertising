@@ -152,7 +152,7 @@ export const OperatorStatsPanel: React.FC<{ compact?: boolean }> = ({ compact })
             Неделя {dayjs(data.week_start).format('DD.MM')} — {dayjs(data.week_end).format('DD.MM.YYYY')}: эфиров{' '}
             {data.total_broadcasts_week}, упоминаний {data.total_mentions_week}. Месяц{' '}
             {dayjs(data.month_start).format('MM.YYYY')}: эфиров {data.total_broadcasts_month}, упоминаний{' '}
-            {data.total_mentions_month}. Норма упоминаний: 4 на каждый эфир — зелёный цвет, если выполнено.
+            {data.total_mentions_month}. Норма упоминаний: 6 на каждый эфир — зелёный цвет, если выполнено.
           </Typography.Text>
           <Card
             size={compact ? 'small' : 'default'}

@@ -50,7 +50,7 @@ const formatElapsed = (totalSec: number) => {
 
 const IDLE_REMINDER_MS = 2 * 60 * 60 * 1000
 
-const MENTION_SLOT_LABELS = ['Начало эфира', 'Середина 1', 'Середина 2', 'Конец эфира'] as const
+const MENTION_SLOT_LABELS = ['Начало эфира', 'Середина 1', 'Середина 2', 'Середина 3', 'Середина 4', 'Конец эфира'] as const
 
 export const OperatorEventPage: React.FC = () => {
   const { id } = useParams()
@@ -928,7 +928,7 @@ export const OperatorEventPage: React.FC = () => {
                         disabled={checklistMut.isPending || checklistQuery.isLoading}
                         onChange={(e) => checklistMut.mutate({ mentions_four_ok: e.target.checked })}
                       >
-                        4 упоминания
+                        6 упоминаний
                       </Checkbox>
                     </Space>
                   </div>
@@ -1024,10 +1024,10 @@ export const OperatorEventPage: React.FC = () => {
                     }}
                   >
                     <Typography.Text strong style={{ display: 'block', marginBottom: 10 }}>
-                      План: 4 упоминания за эфир
+                      План: 6 упоминаний за эфир
                     </Typography.Text>
                     <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
-                      Добавляйте по порядку: начало → две середины → конец. Ниже отмечается, какие из четырёх шагов уже
+                      Добавляйте по порядку: начало → четыре середины → конец. Ниже отмечается, какие из шести шагов уже
                       есть.
                     </Typography.Paragraph>
                     {MENTION_SLOT_LABELS.map((label, i) => {

@@ -17,7 +17,7 @@ class OperatorDayStatsOut(BaseModel):
     role: str
     broadcasts_week: int = Field(ge=0)
     mentions_week: int = Field(ge=0)
-    mentions_norm_week: int = Field(ge=0, description="Ожидаемо упоминаний: 4 на каждый эфир")
+    mentions_norm_week: int = Field(ge=0, description="Ожидаемо упоминаний: 6 на каждый эфир")
     mentions_met_week: bool
     broadcasts_month: int = Field(ge=0)
     mentions_month: int = Field(ge=0)

@@ -13,7 +13,7 @@ from app.schemas.stats import LockAssignmentOut, OperatorDayStatsOut, OperatorSt
 from app.services.stream_service import _assignment_summary_from_pairs, _load_assignment_pairs
 from app.utils.display_name import user_display_name
 
-MENTIONS_PER_BROADCAST = 4
+MENTIONS_PER_BROADCAST = 6
 
 
 def _moscow_day_bounds_utc(d: date) -> tuple[datetime, datetime]:
