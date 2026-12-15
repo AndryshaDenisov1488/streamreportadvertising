@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily FFKM report at 08:00 Moscow
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Europe/Moscow
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

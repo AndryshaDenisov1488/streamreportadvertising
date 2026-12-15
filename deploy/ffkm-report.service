@@ -1,0 +1,17 @@
+[Unit]
+Description=FFKM calendar and MainStream daily report
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=streaming
+WorkingDirectory=/opt/streaming/backend
+EnvironmentFile=/etc/streaming/streaming-integration.env
+LoadCredential=report-google.json:/etc/streaming/report-google.json
+ExecStart=/opt/streaming/backend/.venv/bin/python -B /opt/streaming/deploy/report_sync.py --apply
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=10min
