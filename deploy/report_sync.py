@@ -89,10 +89,35 @@ def department():
     }
 
 
+# Final protocols for 1814, 1616–1619 and the confirmed venue for 1822.
+REPORT_DETAILS = {
+    "1814": [
+        "Турнир на призы сети комплексов «Чемпион», спортивное совершенство",
+        "ЛК «Чемпион», Олонецкий",
+        "Олонецкий проезд, д. 5/1А",
+    ],
+    "1822": [
+        "II этап Открытого Кубка ФФКМ среди любителей в сезоне 2026/2027",
+        "ЛД «Медведково»",
+        "ул. Заповедная, 5",
+    ],
+    "1616 + 1618": [
+        "Официальное физкультурное мероприятие «Золотая осень»\nТурнир «Золотая осень», спортивное совершенство",
+        "ДС «Некрасовка»",
+        "ул. Покровская, 22",
+    ],
+    "1617 + 1619": [
+        "Официальное физкультурное мероприятие «Памяти М. В. Саная»\nТурнир «Памяти М. В. Саная», спортивное совершенство",
+        "ЛЦ «Синяя птица»",
+        "ул. Бестужевых, 9Б",
+    ],
+}
+
+
 def calendar(items):
     result = {}
     for i, x in sorted(items.items()):
-        if x["status"] != "active":
+        if x["status"] != "active" or i == 1828:
             continue
         p = x["paired_tournament_id"]
         pair = [x]
@@ -126,6 +151,8 @@ def calendar(items):
             " / ".join(str(v["registry_number"]) for v in pair if v["registry_number"]),
             MONTHS[start.month - 1],
         ]
+        if key in REPORT_DETAILS:
+            result[key][2], result[key][4], result[key][5] = REPORT_DETAILS[key]
     require(len(result) >= 140, "unexpectedly small calendar")
     return result
 
@@ -261,6 +288,8 @@ def changes(old, cal, air, today, items):
         key = v[15]
         require(key and key not in seen, "ambiguous calendar row")
         seen.add(key)
+        if key == "1828" and v[6] == "Исключено" and v[17] == "Вне отчёта":
+            continue
         if key not in cal:
             require(
                 all(
@@ -355,13 +384,21 @@ def main():
     require(today <= date(2027, 7, 1), "season ended")
     items = department()
     cal = calendar(items)
-    rows = sessions()
+    rows = [row for row in sessions() if row[0] != 1828]
     air = journal(cal, rows, today)
     secret = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "report-google.json"
     with httpx.Client(
         timeout=60, headers={"Authorization": "Bearer " + token(secret)}
     ) as client:
         old = read(client)
+        # Preserve the hidden, excluded journal row without shifting its neighbours.
+        for index, line in enumerate(old[1]):
+            if len(line) > 9 and line[9] == "1828":
+                require(
+                    line[6] == "Исключено" and line[7] == 0 and index <= len(air),
+                    "excluded row changed",
+                )
+                air.insert(index, norm(line, 11))
         req = changes(old, cal, air, today, items)
         print(
             "calendar",
