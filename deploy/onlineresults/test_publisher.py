@@ -34,6 +34,26 @@ class PublisherTest(unittest.TestCase):
         target.mkdir()
         return target
 
+    def test_only_disappearing_temporary_uploads_are_tolerated(self):
+        for dirs, names, error in (
+            ([], ['live-index.json.tmp'], None),
+            ([], ['scores.json'], FileNotFoundError),
+            (['folder.tmp'], [], FileNotFoundError),
+        ):
+            with self.subTest(dirs=dirs, names=names), patch.object(
+                p.os, 'walk', return_value=[(self.root, dirs, names)]
+            ):
+                if error:
+                    with self.assertRaises(error):
+                        p.reject_links(self.root)
+                else:
+                    p.reject_links(self.root)
+
+    def test_temporary_upload_symlink_is_still_rejected(self):
+        (self.root / 'index.htm.tmp').symlink_to('missing')
+        with self.assertRaisesRegex(ValueError, 'Symlinks'):
+            p.reject_links(self.root)
+
     def test_calendar_and_multiday(self):
         self.assertEqual(p.event_date('2026-11-1415_event'), date(2026, 11, 14))
         self.assertEqual(p.season_for(date(2026, 6, 30)), '2025-2026')

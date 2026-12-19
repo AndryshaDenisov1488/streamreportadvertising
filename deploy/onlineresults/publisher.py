@@ -101,7 +101,13 @@ def reject_links(path):
     for parent, dirs, names in os.walk(path, followlinks=False):
         for name in dirs + names:
             item = Path(parent) / name
-            info = item.lstat()
+            try:
+                info = item.lstat()
+            except FileNotFoundError:
+                # SFTP may atomically rename a temporary upload after os.walk lists it.
+                if name.endswith('.tmp') and name in names:
+                    continue
+                raise
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                 fail(f'Symlinks and special files are not allowed in events: {item}')
 
