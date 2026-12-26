@@ -148,6 +148,7 @@ export type LogoLibraryItemOut = {
 
 export type StreamEventDetailOut = {
   id: string
+  edit_version: string
   title: string
   start_date: string
   duration_days: number
