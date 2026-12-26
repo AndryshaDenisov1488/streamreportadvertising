@@ -1160,8 +1160,17 @@ async def update_sponsor_mention(
     mention_id: UUID,
     new_adjusted_sec: int,
 ) -> SponsorMentionOut:
+    # Match the session → mention order used by broadcast realignment.
+    target_session = select(SponsorMention.broadcast_session_id).where(SponsorMention.id == mention_id)
+    await session.scalar(
+        select(BroadcastSession.id)
+        .where(BroadcastSession.id == target_session.scalar_subquery())
+        .with_for_update()
+    )
     result = await session.execute(
         select(SponsorMention)
+        .with_for_update()
+        .execution_options(populate_existing=True)
         .options(
             selectinload(SponsorMention.adjustments),
             selectinload(SponsorMention.broadcast_session).selectinload(BroadcastSession.stream_event),
@@ -1175,6 +1184,14 @@ async def update_sponsor_mention(
     ev = bs.stream_event
     if not _can_edit_mentions_on_broadcast_session(actor, ev, bs):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    start = bs.started_at
+    end = bs.ended_at or utc_now()
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    if not 0 <= new_adjusted_sec <= (end - start).total_seconds():
+        raise HTTPException(status_code=400, detail="Таймкод за пределами эфира")
     prev = mention.adjusted_offset_sec
     if prev == new_adjusted_sec:
         return _mention_to_out(mention)

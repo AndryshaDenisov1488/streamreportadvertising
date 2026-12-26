@@ -211,3 +211,13 @@ All fixtures use temporary synthetic directories; they exercise byte preservatio
 old/wrong-season/original-only aliases, empty uploads, multi-day dates, atomic
 no-overwrite moves, idempotency/resume, collisions, source changes, symlink/path
 escape rejection, permission layout and mutation-free dry-run.
+
+## Контроль публикации
+Обновлять вместе скрипт и onlineresults-publisher.service, затем daemon-reload.
+Задание хранит только счётчики и время в /run/onlineresults-publisher/status.json.
+Дежурный отслеживает journalctl -fu onlineresults-publisher -p err. При сбое
+сигнал немедленный, при непрерывном ожидании начиная со второго цикла.
+Одна запись на переход в инцидент. Если таймер не работает или отметка старше
+120 секунд, проверить юнит отдельно. Сначала проверить завершение загрузки
+и соответствие календарю, при коллизии сохранить оба объекта. После исправления
+проверить alert=false, целевые URL и повторный проход. Не удалять чужие каталоги.

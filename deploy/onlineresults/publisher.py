@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 import time
+import tempfile
 
 VERSION = 1
 MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -365,7 +366,38 @@ def verify(root, plan):
                 fail(f'Missing or incorrect public alias: {alias}')
 
 
-def publish(root, plan=None, gid=None, dry_run=False):
+def update_status(path, waiting, failed):
+    """Expose one bounded, aggregate signal for monitoring, including across timer runs."""
+    try:
+        previous = json.loads(path.read_text(encoding="ascii"))
+    except FileNotFoundError:
+        previous = {}
+    cycles = min(2, previous.get("cycles", 0) + 1) if waiting else 0
+    alert = bool(failed or cycles >= 2)
+    result = dict(utc=int(time.time()), waiting=waiting, failed=failed, cycles=cycles, alert=alert)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        json.dump(result, handle)
+    os.replace(handle.name, path)
+    if alert and (not previous.get("alert") or failed != previous.get("failed")):
+        print(f"<3>Publication alert failed={failed} waiting={waiting}", file=sys.stderr)
+    elif not alert and previous.get("alert"):
+        print("<5>Publication alert cleared", file=sys.stderr)
+
+
+def publish(root, plan=None, gid=None, dry_run=False, *, status_file=None):
+    stats = {"waiting": 0}
+    try:
+        result = _publish(root, plan, gid, dry_run, stats)
+    except (ValueError, OSError, KeyError):
+        if status_file and not dry_run:
+            update_status(status_file, stats["waiting"], True)
+        raise
+    if status_file and not dry_run:
+        update_status(status_file, stats["waiting"], False)
+    return result
+
+
+def _publish(root, plan, gid, dry_run, stats):
     """Publish new folders, including empty uploads; never move/remove old data."""
     overrides = {}
     legacy = {}
@@ -450,6 +482,7 @@ def publish(root, plan=None, gid=None, dry_run=False):
                 invalid.append(f'{str(event)!r}: {str(exc)!r}')
                 continue
             print(f'Published {event.name!r} directory_age_s={max(0, time.time() - modified):.1f}')
+    stats["waiting"] = len(waiting)
     for slug in waiting:
         print(f'Waiting for unfinished upload event={slug!r}', file=sys.stderr)
     if waiting:
@@ -477,6 +510,7 @@ def main():
                         help='Keep this original season/event live; repeatable, no content traversal')
     parser.add_argument('--lock', default='/run/lock/onlineresults-publisher.lock')
     parser.add_argument('--group', default='www-data')
+    parser.add_argument('--status-file', type=Path, help='Private publisher health file outside event storage')
     parser.add_argument('--season', help='July–June season for prepare-season, e.g. 2027-2028')
     parser.add_argument('--dry-run', action='store_true', help='Validate without filesystem mutations')
     args = parser.parse_args()
@@ -513,7 +547,7 @@ def main():
         elif args.command == 'verify':
             verify(root, plan)
         else:
-            print(f'Validated {publish(root, plan, gid, args.dry_run)} events')
+            print(f'Validated {publish(root, plan, gid, args.dry_run, status_file=args.status_file)} events')
 
 
 if __name__ == '__main__':

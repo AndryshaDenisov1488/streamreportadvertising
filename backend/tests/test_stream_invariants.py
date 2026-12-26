@@ -52,6 +52,33 @@ def broadcast(event, actor, started=START, ended=None):
                             started_at=started, ended_at=ended)
 
 
+@pytest.mark.parametrize("ended", [True, False])
+async def test_edit_mention_must_stay_inside_broadcast(store, monkeypatch, ended):
+    session, actor, event = store
+    stop = START + timedelta(seconds=300)
+    monkeypatch.setattr(stream_service, "utc_now", lambda: stop)
+    bs = broadcast(event, actor, ended=stop if ended else None)
+    session.add(bs)
+    await session.flush()
+    mention = SponsorMention(broadcast_session_id=bs.id, original_offset_sec=1,
+                             adjusted_offset_sec=1, created_at=START + timedelta(seconds=1))
+    session.add(mention)
+    await session.commit()
+    kwargs = dict(actor=actor, mention_id=mention.id)
+    for seconds in (-1, 301, 3600):
+        with pytest.raises(HTTPException) as exc:
+            await stream_service.update_sponsor_mention(session, **kwargs, new_adjusted_sec=seconds)
+        assert exc.value.status_code == 400
+    assert await session.scalar(select(SponsorMention.adjusted_offset_sec)) == 1
+    assert not await session.scalar(select(MentionAdjustment))
+    assert not await session.scalar(select(AuditLog))
+    for seconds in (0, 300, 300):
+        result = await stream_service.update_sponsor_mention(session, **kwargs, new_adjusted_sec=seconds)
+        assert result.adjusted_offset_sec == seconds
+        assert await session.scalar(select(SponsorMention.adjusted_offset_sec)) == seconds
+    assert len((await session.scalars(select(MentionAdjustment))).all()) == 2
+
+
 async def test_removing_an_assigned_day_fails_before_deletion(store):
     session, actor, event = store
     session.add(StreamDayAssignment(stream_event_id=event.id, operator_id=actor.id, day_index=2))

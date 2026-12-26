@@ -5,6 +5,12 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  build: {
+    // Vite 5's automatic CommonJS wrapping depends on traversal order when
+    // dayjs is required both conditionally and unconditionally. Preserve
+    // require semantics consistently so the minified bundle is reproducible.
+    commonjsOptions: { strictRequires: true },
+  },
   plugins: [
     react(),
     VitePWA({

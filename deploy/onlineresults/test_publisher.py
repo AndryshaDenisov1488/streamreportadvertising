@@ -237,6 +237,33 @@ class PublisherTest(unittest.TestCase):
             publish.assert_not_called()
             self.assertEqual(sum(target.name in call.args[0] for call in journal.write.call_args_list), 2)
 
+    def test_persistent_wait_and_collision_raise_anonymous_alert(self):
+        target = self.new_event()
+        marker = target / "results.tmp"
+        marker.touch()
+        state = self.root.parent / "status.json"
+        with patch("sys.stderr") as journal:
+            p.publish(self.root, status_file=state, dry_run=True)
+            self.assertFalse(state.exists())
+            p.publish(self.root, status_file=state)
+            self.assertFalse(json.loads(state.read_text())["alert"])
+            for _ in range(2):
+                p.publish(self.root, status_file=state)
+            self.assertTrue(json.loads(state.read_text())["alert"])
+            self.assertNotIn(target.name, state.read_text())
+            self.assertEqual(sum("<3>Publication" in c.args[0] for c in journal.write.call_args_list), 1)
+            marker.rename(target / "results.htm")
+            for _ in range(2):
+                self.assertEqual(p.publish(self.root, status_file=state), 1)
+            self.assertFalse(json.loads(state.read_text())["alert"])
+            alias = self.root / target.name
+            alias.unlink()
+            alias.mkdir()
+            with self.assertRaisesRegex(ValueError, "collision"):
+                p.publish(self.root, status_file=state)
+            self.assertTrue(json.loads(state.read_text())["failed"])
+            self.assertFalse(alias.is_symlink())
+
     def test_pending_upload_waits_until_rename_and_still_checks_collisions(self):
         target = self.new_event()
         pending = target / 'results.htm.tmp'
