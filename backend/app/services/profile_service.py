@@ -1,6 +1,5 @@
 import uuid
 from pathlib import Path
-from typing import Any
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import select

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.timezone import MOSCOW_TZ, format_moscow_date
 from app.models.enums import UserRole
-from app.models.stream import StreamDayAssignment, StreamEvent
+from app.models.stream import StreamEvent
 from app.models.user import User
 from app.services.background_lock import LOCK_MONTHLY_REPORT, LOCK_WEEKLY_REPORT, run_if_leader
 from app.services.email_html_layout import wrap_email_html

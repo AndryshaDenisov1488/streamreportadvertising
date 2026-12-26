@@ -16,7 +16,6 @@ from app.core.media_urls import build_signed_media_url_from_stored
 from app.core.timezone import format_moscow_date
 from app.models.enums import AuditActionType
 from app.models.logo import Logo, StreamEventLogo
-from app.models.stream import StreamEvent
 from app.models.user import User
 from app.schemas.logo import LogoLibraryItemOut
 from app.services.audit_service import write_audit
