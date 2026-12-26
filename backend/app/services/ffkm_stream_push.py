@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload
 
 from app.core.config import get_settings
 from app.core.timezone import now_moscow
@@ -95,22 +94,29 @@ def public_online_stream_url(ev: StreamEvent, *, today: date | None = None) -> s
 
 
 async def build_ffkm_stream_webhook_body(session: AsyncSession, stream_id: UUID) -> dict[str, Any] | None:
-    result = await session.execute(
-        select(StreamEvent)
-        .options(selectinload(StreamEvent.days))
-        .where(StreamEvent.id == stream_id)
-    )
-    ev = result.scalar_one_or_none()
+    # A fresh transaction sees committed day rows even when the caller's identity
+    # map predates another edit. Never hold the publication lock during network I/O.
+    async with AsyncSession(bind=session.bind, expire_on_commit=False) as snapshot:
+        async with snapshot.begin():
+            await snapshot.execute(text("SELECT pg_advisory_xact_lock(hashtext('stream:publish'))"))
+            revision = str((await snapshot.execute(text("SELECT txid_current()"))).scalar_one())
+            result = await snapshot.execute(
+                select(StreamEvent)
+                .options(joinedload(StreamEvent.days))
+                .where(StreamEvent.id == stream_id)
+            )
+            ev = result.unique().scalar_one_or_none()
     if ev is None or ev.ffkm_admin_tournament_id is None:
         return None
     schedule = build_stream_schedule_payload(ev)
     filled = filled_stream_urls_in_order(ev)
     return {
-        "idempotency_key": f"streaming-stream-{ev.id}-{uuid.uuid4()}",
+        "idempotency_key": f"streaming-stream-{ev.id}-{revision}",
         "event": "streaming.stream_urls.updated",
         "payload": {
             "tournament_id": int(ev.ffkm_admin_tournament_id),
             "stream_event_id": str(ev.id),
+            "source_revision": revision,
             "online_stream_url": public_online_stream_url(ev),
             "online_stream_url_first": primary_stream_url(ev),
             "online_stream_urls": filled,
