@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,8 +20,11 @@ async def add_mention(
     request: Request,
     actor: OperatorOrAbove,
     session: AsyncSession = Depends(get_db),
+    idempotency_key: UUID | None = Header(default=None, alias="Idempotency-Key"),
 ) -> SponsorMentionOut:
-    out = await stream_service.add_sponsor_mention(session, actor=actor, broadcast_session_id=session_id)
+    out = await stream_service.add_sponsor_mention(
+        session, actor=actor, broadcast_session_id=session_id, operation_id=idempotency_key
+    )
     res = await session.execute(
         select(BroadcastSession.stream_event_id).where(BroadcastSession.id == out.broadcast_session_id)
     )

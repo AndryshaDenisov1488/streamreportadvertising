@@ -9,6 +9,7 @@ import {
   SaveOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   App as AntApp,
   Badge,
   Button,
@@ -31,7 +32,7 @@ import {
 import type { UploadFile } from 'antd/es/upload/interface'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
 import type { LogoLibraryItemOut, SponsorMentionOut, StreamEventDetailOut } from '@/api/types'
@@ -60,6 +61,9 @@ export const ManagerStreamPage: React.FC = () => {
   const { message } = AntApp.useApp()
   const qc = useQueryClient()
   const [form] = Form.useForm()
+  const draft = useRef({ id: streamId, dirty: false, base: '' })
+  const [conflict, setConflict] = useState(false)
+  const [reloadDraft, setReloadDraft] = useState(0)
   const [mentionDay, setMentionDay] = useState(1)
   const [addLogoOpen, setAddLogoOpen] = useState(false)
   const [logoModalUploadList, setLogoModalUploadList] = useState<UploadFile[]>([])
@@ -81,14 +85,25 @@ export const ManagerStreamPage: React.FC = () => {
       daysVals[`day_${d.day_index}_server_url`] = d.server_url
       daysVals[`day_${d.day_index}_stream_key`] = d.stream_key
     }
-    form.setFieldsValue({
+    const values = {
       title: data.title,
       start_date: dayjs(data.start_date),
       duration_days: data.duration_days,
       content_url: data.content_url ?? '',
       ...daysVals,
-    })
-  }, [data, form])
+    }
+    if (draft.current.id !== streamId) {
+      form.resetFields()
+      draft.current = { id: streamId, dirty: false, base: '' }
+    }
+    if (draft.current.dirty) {
+      setConflict(data.edit_version !== draft.current.base)
+      return
+    }
+    setConflict(false)
+    form.setFieldsValue(values)
+    draft.current.base = data.edit_version
+  }, [data, form, streamId, reloadDraft])
 
   useEffect(() => {
     if (!data) {
@@ -155,9 +170,10 @@ export const ManagerStreamPage: React.FC = () => {
       (await apiFetch(`/stream-events/${streamId}/days/${mentionDay}/mentions`)) as SponsorMentionOut[],
   })
 
-  useStreamWs(
+  const disconnected = useStreamWs(
     streamId,
-    () => {
+    (msg) => {
+      if (msg.type === 'presence') return
       void qc.invalidateQueries({ queryKey: ['mentions', streamId] })
       void qc.invalidateQueries({ queryKey: ['stream', streamId] })
     },
@@ -231,6 +247,7 @@ export const ManagerStreamPage: React.FC = () => {
       await apiFetch(`/stream-events/${streamId}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          expected_version: draft.current.base,
           title: values.title,
           start_date: (values.start_date as dayjs.Dayjs).format('YYYY-MM-DD'),
           duration_days: duration,
@@ -241,10 +258,15 @@ export const ManagerStreamPage: React.FC = () => {
     },
     onSuccess: async () => {
       message.success('Сохранено')
+      draft.current.dirty = false
+      setConflict(false)
       await qc.invalidateQueries({ queryKey: ['stream', streamId] })
       await qc.invalidateQueries({ queryKey: ['streams'] })
     },
-    onError: (e: Error) => message.error(e.message),
+    onError: (e: Error) => {
+      message.error(e.message)
+      void qc.invalidateQueries({ queryKey: ['stream', streamId] })
+    },
   })
 
   const handleCopyContentUrl = async () => {
@@ -296,6 +318,7 @@ export const ManagerStreamPage: React.FC = () => {
       <Typography.Title level={3} style={{ marginTop: 0 }}>
         Редактирование
       </Typography.Title>
+      {disconnected && <Alert showIcon type="warning" message="Связь прервана. Восстанавливаем обновления эфира…" />}
 
       {data && data.active_broadcasts.length > 0 ? (
         <Card
@@ -314,7 +337,7 @@ export const ManagerStreamPage: React.FC = () => {
                 <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
                   День {b.day_index}
                 </Typography.Text>
-                <BroadcastActualStartPanel streamId={streamId} dayIndex={b.day_index} startedAtIso={b.started_at} />
+                <BroadcastActualStartPanel streamId={streamId} sessionId={b.id} dayIndex={b.day_index} startedAtIso={b.started_at} />
               </div>
             ))}
           </Space>
@@ -347,7 +370,7 @@ export const ManagerStreamPage: React.FC = () => {
                     <Typography.Text type="secondary"> · упоминаний нет</Typography.Text>
                   )}
                 </Typography.Text>
-                <BroadcastActualStartPanel streamId={streamId} dayIndex={b.day_index} startedAtIso={b.started_at} />
+                <BroadcastActualStartPanel streamId={streamId} sessionId={b.id} dayIndex={b.day_index} startedAtIso={b.started_at} />
               </div>
             ))}
           </Space>
@@ -575,11 +598,21 @@ export const ManagerStreamPage: React.FC = () => {
       </Modal>
 
       <Card loading={isLoading} style={{ borderColor: '#e2e8f0', background: '#ffffff' }}>
+        {conflict && (
+          <Alert type="warning" showIcon
+            message="Данные мероприятия изменились. Ваш черновик сохранён на экране. Скопируйте нужные правки перед загрузкой новой версии."
+            action={<Button onClick={() => {
+              draft.current.dirty = false
+              setReloadDraft((v) => v + 1)
+            }}>Загрузить с сервера</Button>} />
+        )}
         <Form
           layout="vertical"
           form={form}
-          onFinish={async (v) => {
-            await saveMut.mutateAsync(v)
+          disabled={saveMut.isPending}
+          onValuesChange={() => { draft.current.dirty = true }}
+          onFinish={(v) => {
+            if (!conflict && draft.current.base) saveMut.mutate(v)
           }}
         >
           <Form.Item name="title" label="Название" rules={[{ required: true }]}>
@@ -689,6 +722,7 @@ export const ManagerStreamPage: React.FC = () => {
             htmlType="submit"
             icon={<SaveOutlined />}
             loading={saveMut.isPending}
+            disabled={conflict || !data?.edit_version}
             size="large"
             block={isNarrow}
           >

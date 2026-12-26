@@ -44,6 +44,7 @@ class BroadcastActualStartBody(BaseModel):
     """Фактическое время начала эфира (когда картинка реально пошла). Без таймзоны — интерпретируется как МСК."""
 
     actual_started_at: datetime
+    broadcast_session_id: uuid.UUID | None = None
 
     @field_validator("actual_started_at", mode="after")
     @classmethod
@@ -63,6 +64,7 @@ class DayAssignmentOut(BaseModel):
 
 
 class StreamEventUpdate(BaseModel):
+    expected_version: str = Field(pattern=r"^[a-f0-9]{64}$")
     title: str | None = Field(default=None, min_length=1, max_length=500)
     start_date: date | None = None
     duration_days: int | None = Field(default=None, ge=1, le=5)
@@ -124,6 +126,7 @@ class BroadcastSessionOut(BaseModel):
 
 class StreamEventDetailOut(BaseModel):
     id: uuid.UUID
+    edit_version: str
     title: str
     start_date: date
     duration_days: int

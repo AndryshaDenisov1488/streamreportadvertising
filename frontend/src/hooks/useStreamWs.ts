@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { getAccessToken } from '@/api/client'
+import { getAccessToken, tryRefreshAccessToken } from '@/api/client'
 
 const apiBase = import.meta.env.VITE_API_BASE ?? '/api/v1'
 
@@ -11,36 +11,61 @@ export const useStreamWs = (
 ) => {
   const cb = useRef(onEvent)
   cb.current = onEvent
+  const [disconnected, setDisconnected] = useState(false)
 
   useEffect(() => {
     if (!streamId || !enabled) {
       return
     }
-    const token = getAccessToken()
-    if (!token) {
-      return
-    }
+    setDisconnected(false)
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const url = `${proto}://${window.location.host}${apiBase}/ws/stream-events/${streamId}`
-    const ws = new WebSocket(url)
-    ws.onopen = () => {
-      const t = getAccessToken()
-      if (!t || ws.readyState !== WebSocket.OPEN) {
-        ws.close()
-        return
+    let active = true
+    let socket: WebSocket | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let failures = 0
+    const connect = () => {
+      if (!active) return
+      const ws = new WebSocket(url)
+      socket = ws
+      ws.onopen = () => {
+        const token = getAccessToken()
+        if (!token || !active) {
+          ws.close(4001)
+          return
+        }
+        ws.send(JSON.stringify({ type: 'auth', access_token: token }))
       }
-      ws.send(JSON.stringify({ type: 'auth', access_token: t }))
-    }
-    ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data as string) as Record<string, unknown>
+      ws.onmessage = (ev) => {
+        if (!active) return
+        let data: Record<string, unknown>
+        try {
+          data = JSON.parse(ev.data as string) as Record<string, unknown>
+        } catch {
+          return
+        }
+        // Presence is sent only after the backend has accepted this subscription.
+        if (failures > 0) {
+          failures = 0
+          setDisconnected(false)
+          cb.current({ type: 'resync' })
+        }
         cb.current(data)
-      } catch {
-        /* ignore */
+      }
+      ws.onclose = async ({ code }) => {
+        if (!active) return
+        setDisconnected(true)
+        const retryMs = Math.min(30_000, 1000 * 2 ** failures++)
+        if (code === 4401 || code === 4001) await tryRefreshAccessToken()
+        if (active) timer = setTimeout(connect, retryMs)
       }
     }
+    connect()
     return () => {
-      ws.close()
+      active = false
+      clearTimeout(timer)
+      socket?.close()
     }
   }, [streamId, enabled])
+  return enabled && disconnected
 }

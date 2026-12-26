@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import ctypes
 from datetime import date
-import fcntl
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+import time
 
 VERSION = 1
 MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -97,19 +97,25 @@ def fingerprint(path):
 
 
 def reject_links(path):
-    """Fast runtime safety check; content hashing belongs to migration only."""
-    for parent, dirs, names in os.walk(path, followlinks=False):
+    """Validate all files, reporting incomplete transfers without reading content."""
+    def unreadable(error):
+        raise error
+    uploading = False
+    for parent, dirs, names in os.walk(path, followlinks=False, onerror=unreadable):
         for name in dirs + names:
             item = Path(parent) / name
             try:
                 info = item.lstat()
             except FileNotFoundError:
                 # SFTP may atomically rename a temporary upload after os.walk lists it.
-                if name.endswith('.tmp') and name in names:
+                if name.endswith(('.tmp', '.filepart')) and name in names:
                     continue
                 raise
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                 fail(f'Symlinks and special files are not allowed in events: {item}')
+            if stat.S_ISREG(info.st_mode) and name.endswith(('.tmp', '.filepart')):
+                uploading = True
+    return uploading
 
 
 def make_plan(root, overrides=None, exclude_sources=None):
@@ -373,6 +379,8 @@ def publish(root, plan=None, gid=None, dry_run=False):
     real_directory(storage)
     passthrough = {(entry['season'], entry['slug']) for entry in (plan or {}).get('passthrough', [])}
     candidates, slugs = [], {slug for _, slug in passthrough}
+    invalid = []
+    waiting = []
     for season in sorted(storage.iterdir()):
         real_directory(season)
         if not valid_season(season.name):
@@ -384,35 +392,76 @@ def publish(root, plan=None, gid=None, dry_run=False):
             if month.name not in MONTH_DIRS:
                 fail(f'Invalid month folder: {month}')
             for event in sorted(month.iterdir()):
-                real_directory(event)
-                relative(event.name)
-                if event.name.startswith('.'):
-                    fail(f'Invalid event slug: {event.name}')
-                key = (season.name, month.name, event.name)
-                day = event_date(event.name, overrides.get(key))
-                if season.name != season_for(day) or month.name != MONTH_DIRS[day.month - 1]:
-                    fail(f'Event date does not match destination: {event}')
                 if event.name in slugs:
                     fail(f'Duplicate storage event slug: {event.name}')
                 slugs.add(event.name)
-                # Reject symlink subfolders/files uploaded by SFTP clients.
-                reject_links(event)
+                key = (season.name, month.name, event.name)
+                try:
+                    real_directory(event)
+                    original = event.lstat()
+                    relative(event.name)
+                    if event.name.startswith('.'):
+                        fail('Invalid event slug')
+                    day = event_date(event.name, overrides.get(key))
+                    if season.name != season_for(day) or month.name != MONTH_DIRS[day.month - 1]:
+                        fail('Event date does not match destination')
+                    uploading = reject_links(event)
+                except (ValueError, OSError) as exc:
+                    invalid.append(f'{str(event)!r}: {str(exc)!r}')
+                    continue
+                # Alias collisions still abort the entire preflight before any write.
                 aliases = legacy.get(key, [event.name, f'{season.name}/{event.name}'])
+                missing = False
                 for value in aliases:
                     alias = root / relative(value)
                     assert_parents(root, alias)
                     if (alias.exists() or alias.is_symlink()) and not managed_link(alias, event):
                         fail(f'Public alias collision: {alias}')
-                candidates.append((event, aliases))
+                    if not alias.is_symlink():
+                        missing = True
+                if missing and uploading:
+                    waiting.append(event.name)
+                    continue
+                candidates.append((event, aliases, missing, original))
+    validated = len(candidates)
     if not dry_run:
-        for event, aliases in candidates:
-            for value in aliases:
-                publish_alias(root, value, event)
-    return len(candidates)
+        for event, aliases, missing, original in candidates:
+            if not missing:
+                continue
+            # SFTP can rename a folder or start an upload while siblings are scanned.
+            try:
+                real_directory(event)
+                if not os.path.samestat(original, event.lstat()):
+                    fail('Event directory changed during validation')
+                if reject_links(event):
+                    waiting.append(event.name)
+                    validated -= 1
+                    continue
+                modified = event.stat().st_mtime
+            except (ValueError, OSError) as exc:
+                invalid.append(f'{str(event)!r}: {str(exc)!r}')
+                continue
+            try:
+                for value in aliases:
+                    publish_alias(root, value, event)
+            except FileExistsError:
+                raise  # Collision after preflight: stop without replacing the new file.
+            except OSError as exc:
+                invalid.append(f'{str(event)!r}: {str(exc)!r}')
+                continue
+            print(f'Published {event.name!r} directory_age_s={max(0, time.time() - modified):.1f}')
+    for slug in waiting:
+        print(f'Waiting for unfinished upload event={slug!r}', file=sys.stderr)
+    if waiting:
+        print(f'Waiting for unfinished uploads: {len(waiting)}', file=sys.stderr)
+    if invalid:
+        fail(f'Invalid event folders: {len(invalid)}. ' + ' | '.join(invalid[:5]))
+    return validated
 
 
 @contextlib.contextmanager
 def locked(path):
+    import fcntl
     with open(path, 'a', encoding='utf-8') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield

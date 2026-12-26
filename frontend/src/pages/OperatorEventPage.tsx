@@ -11,6 +11,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   App as AntApp,
   Badge,
   Button,
@@ -115,7 +116,7 @@ export const OperatorEventPage: React.FC = () => {
 
   const [wsViewers, setWsViewers] = useState<number | null>(null)
 
-  useStreamWs(
+  const disconnected = useStreamWs(
     streamId,
     (msg) => {
       if (msg.type === 'presence') {
@@ -126,6 +127,7 @@ export const OperatorEventPage: React.FC = () => {
         return
       }
       void qc.invalidateQueries({ queryKey: ['stream', streamId] })
+      if (msg.type === 'resync') void qc.invalidateQueries({ queryKey: ['checklist', streamId] })
       void qc.invalidateQueries({ queryKey: ['mentions', streamId, day] })
     },
     detailQuery.isSuccess,
@@ -403,14 +405,26 @@ export const OperatorEventPage: React.FC = () => {
   })
 
   const mentionMut = useMutation({
-    mutationFn: async (sessionId: string) => {
-      await apiFetch(`/broadcast-sessions/${sessionId}/mentions`, { method: 'POST', body: '{}' })
+    mutationFn: async ({sessionId, key}: {sessionId: string; key: string}) => {
+      await apiFetch(`/broadcast-sessions/${sessionId}/mentions`, {
+        method: 'POST', headers: { 'Idempotency-Key': key }, body: '{}',
+        timeoutMs: 15_000, timeoutMessage: 'Сервер не ответил вовремя. Повтор не создаст вторую отметку.',
+      })
     },
     onSuccess: async () => {
       message.success('Упоминание добавлено')
       await qc.invalidateQueries({ queryKey: ['mentions', streamId, day] })
     },
-    onError: (e: Error) => message.error(e.message),
+    onError: (e: Error, intent) => {
+      void qc.invalidateQueries({ queryKey: ['mentions', streamId, day] })
+      modal.confirm({
+        title: 'Добавление не подтверждено',
+        content: e.message,
+        okText: 'Повторить ту же отметку',
+        cancelText: 'Закрыть',
+        onOk: () => mentionMut.mutate(intent),
+      })
+    },
   })
 
   const adjustMut = useMutation({
@@ -452,7 +466,7 @@ export const OperatorEventPage: React.FC = () => {
       message.warning('Добавлять упоминания может назначенный на день оператор (или суперадмин)')
       return
     }
-    mentionMut.mutate(activeSession.id)
+    mentionMut.mutate({ sessionId: activeSession.id, key: crypto.randomUUID() })
   }
 
   const handleDeleteMention = (mention: SponsorMentionOut) => {
@@ -523,6 +537,7 @@ export const OperatorEventPage: React.FC = () => {
         </Space>
       }
     >
+      {disconnected && <Alert showIcon type="warning" message="Связь прервана. Восстанавливаем обновления эфира…" />}
       {!data ? (
         <Typography.Paragraph>Загрузка…</Typography.Paragraph>
       ) : (
@@ -993,6 +1008,7 @@ export const OperatorEventPage: React.FC = () => {
                     <BroadcastActualStartPanel
                       streamId={streamId}
                       dayIndex={day}
+                      sessionId={activeSession.id}
                       startedAtIso={activeSession.started_at}
                       disabled={!canRealignBroadcast}
                     />
@@ -1001,6 +1017,7 @@ export const OperatorEventPage: React.FC = () => {
                     <BroadcastActualStartPanel
                       streamId={streamId}
                       dayIndex={day}
+                      sessionId={latestEndedForSelectedDay.id}
                       startedAtIso={latestEndedForSelectedDay.started_at}
                     />
                   ) : null}

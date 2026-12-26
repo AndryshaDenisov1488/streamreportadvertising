@@ -1,0 +1,11 @@
+# Root context is used only by nginx/Dockerfile. Keep the frontend build isolated.
+**
+!nginx/
+!nginx/nginx.conf
+!frontend/
+!frontend/**
+frontend/node_modules/
+frontend/dist/
+frontend/.env*
+frontend/test-results/
+frontend/playwright-report/

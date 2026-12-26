@@ -15,6 +15,7 @@ const toMoscowDayjs = (v: dayjs.Dayjs) =>
 
 type BroadcastActualStartPanelProps = {
   streamId: string
+  sessionId: string
   dayIndex: number
   startedAtIso: string
   disabled?: boolean
@@ -22,6 +23,7 @@ type BroadcastActualStartPanelProps = {
 
 export const BroadcastActualStartPanel: React.FC<BroadcastActualStartPanelProps> = ({
   streamId,
+  sessionId,
   dayIndex,
   startedAtIso,
   disabled,
@@ -32,7 +34,7 @@ export const BroadcastActualStartPanel: React.FC<BroadcastActualStartPanelProps>
 
   useEffect(() => {
     setPick(dayjs.utc(startedAtIso).tz('Europe/Moscow'))
-  }, [startedAtIso])
+  }, [sessionId, startedAtIso])
 
   const mut = useMutation({
     mutationFn: async (value: dayjs.Dayjs) => {
@@ -40,7 +42,7 @@ export const BroadcastActualStartPanel: React.FC<BroadcastActualStartPanelProps>
       const iso = msk.utc().toISOString()
       await apiFetch(`/stream-events/${streamId}/days/${dayIndex}/broadcast/actual-start`, {
         method: 'POST',
-        body: JSON.stringify({ actual_started_at: iso }),
+        body: JSON.stringify({ actual_started_at: iso, broadcast_session_id: sessionId }),
       })
     },
     onSuccess: async () => {
@@ -65,8 +67,7 @@ export const BroadcastActualStartPanel: React.FC<BroadcastActualStartPanelProps>
       </Typography.Text>
       <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
         Если нажали «Начать эфир» позже, чем реально пошла картинка (например в 18:13 вместо 18:00), укажите время,
-        когда эфир реально начался. Все таймкоды упоминаний и абсолютные времена сдвинутся; расстояния между отметками
-        не изменятся.
+        когда эфир реально начался. Таймкоды пересчитаются от нового начала. Время самих упоминаний сохранится.
       </Typography.Paragraph>
       <Space wrap style={{ width: '100%' }} align="center">
         <DatePicker

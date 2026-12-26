@@ -59,3 +59,7 @@ journalctl -u streaming-backend -f
 | XIV | README, ТЗ, приложения |
 
 GET /health/ready returns 503 when the database is unavailable or its Alembic revisions differ from the installed heads.
+
+При коррекции времени клиент передаёт `broadcast_session_id`. Повтор одной отметки
+использует тот же `Idempotency-Key` (UUID). Подробности в части IV reference.md.
+При PATCH карточки передать `edit_version` исходного GET в поле `expected_version`.

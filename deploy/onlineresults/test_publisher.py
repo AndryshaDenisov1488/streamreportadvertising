@@ -37,6 +37,7 @@ class PublisherTest(unittest.TestCase):
     def test_only_disappearing_temporary_uploads_are_tolerated(self):
         for dirs, names, error in (
             ([], ['live-index.json.tmp'], None),
+            ([], ['upload.filepart'], None),
             ([], ['scores.json'], FileNotFoundError),
             (['folder.tmp'], [], FileNotFoundError),
         ):
@@ -192,6 +193,72 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.publish(self.root)
         self.assertFalse((self.root / '2026-12-01_first').exists())
+
+    def test_bad_event_does_not_block_independent_valid_upload(self):
+        self.new_event('bad')
+        good = self.new_event('2026-12-01_good')
+        with patch.object(p, 'publish_alias') as publish:
+            with self.assertRaisesRegex(ValueError, 'Invalid event folders: 1'):
+                p.publish(self.root)
+            self.assertEqual([x.args[2] for x in publish.call_args_list], [good, good])
+
+    def test_folder_disappears_between_validation_and_publication(self):
+        gone = self.new_event('2026-12-01_first')
+        good = self.new_event('2026-12-02_second')
+        check = p.reject_links
+        visits = []
+
+        def race(path):
+            uploading = check(path)
+            visits.append(path)
+            if path == gone and visits.count(path) == 2:
+                gone.rmdir()
+            return uploading
+
+        with patch.object(p, 'reject_links', side_effect=race), patch.object(p, 'publish_alias') as publish:
+            with self.assertRaisesRegex(ValueError, 'Invalid event folders: 1'):
+                p.publish(self.root)
+            self.assertEqual([x.args[2] for x in publish.call_args_list], [good, good])
+
+    def test_upload_started_during_preflight_is_deferred_and_logged_each_cycle(self):
+        target = self.new_event()
+        check = p.reject_links
+        pending = target / 'archive.filepart'
+
+        def race(path):
+            uploading = check(path)
+            pending.touch()
+            return uploading
+
+        with patch.object(p, 'reject_links', side_effect=race), patch.object(p, 'publish_alias') as publish, \
+                patch('sys.stderr') as journal:
+            for _ in range(2):
+                self.assertEqual(p.publish(self.root), 0)
+            publish.assert_not_called()
+            self.assertEqual(sum(target.name in call.args[0] for call in journal.write.call_args_list), 2)
+
+    def test_pending_upload_waits_until_rename_and_still_checks_collisions(self):
+        target = self.new_event()
+        pending = target / 'results.htm.tmp'
+        pending.write_bytes(b'partial')
+        with patch.object(p, 'publish_alias') as publish:
+            self.assertEqual(p.publish(self.root), 0)
+            publish.assert_not_called()
+            pending.rename(target / 'results.htm')
+            self.assertEqual(p.publish(self.root), 1)
+            self.assertEqual(publish.call_count, 2)
+            (target / 'more.filepart').write_bytes(b'partial')
+            (self.root / target.name).write_bytes(b'keep')
+            with self.assertRaisesRegex(ValueError, 'collision'):
+                p.publish(self.root)
+
+    def test_dry_run_with_bad_event_does_not_mutate_valid_sibling(self):
+        self.new_event('2026-02-31_invalid')
+        self.new_event()
+        with patch.object(p, 'publish_alias') as publish:
+            with self.assertRaisesRegex(ValueError, 'Invalid event folders'):
+                p.publish(self.root, dry_run=True)
+            publish.assert_not_called()
 
     def test_runtime_wrong_month_and_uploaded_symlink_fail(self):
         target = self.new_event(month='11-Ноябрь')

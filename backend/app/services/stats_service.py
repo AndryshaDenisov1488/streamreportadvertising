@@ -40,35 +40,25 @@ def _month_first_last(d: date) -> tuple[date, date]:
     return first, last
 
 
-async def _count_broadcasts(
-    session: AsyncSession, operator_id: UUID, start_utc: datetime, end_utc: datetime
-) -> int:
-    r = await session.execute(
-        select(func.count())
-        .select_from(BroadcastSession)
-        .where(
-            BroadcastSession.operator_id == operator_id,
-            BroadcastSession.started_at >= start_utc,
-            BroadcastSession.started_at < end_utc,
-        )
+async def _period_totals(
+    session: AsyncSession, start_utc: datetime, end_utc: datetime
+) -> dict[UUID, tuple[int, int, bool]]:
+    """Assign the whole broadcast to its start period, including overnight mentions."""
+    counts = (
+        select(BroadcastSession.operator_id, func.count(SponsorMention.id).label("mentions"))
+        .outerjoin(SponsorMention, SponsorMention.broadcast_session_id == BroadcastSession.id)
+        .where(BroadcastSession.started_at >= start_utc, BroadcastSession.started_at < end_utc)
+        .group_by(BroadcastSession.operator_id, BroadcastSession.id)
+        .subquery()
     )
-    return int(r.scalar_one() or 0)
-
-
-async def _count_mentions(
-    session: AsyncSession, operator_id: UUID, start_utc: datetime, end_utc: datetime
-) -> int:
-    r = await session.execute(
-        select(func.count())
-        .select_from(SponsorMention)
-        .join(BroadcastSession, SponsorMention.broadcast_session_id == BroadcastSession.id)
-        .where(
-            BroadcastSession.operator_id == operator_id,
-            SponsorMention.created_at >= start_utc,
-            SponsorMention.created_at < end_utc,
-        )
+    rows = await session.execute(
+        select(counts.c.operator_id, func.count(), func.sum(counts.c.mentions), func.min(counts.c.mentions))
+        .group_by(counts.c.operator_id)
     )
-    return int(r.scalar_one() or 0)
+    return {
+        operator_id: (int(total), int(mentions), minimum >= MENTIONS_PER_BROADCAST)
+        for operator_id, total, mentions, minimum in rows
+    }
 
 
 async def get_operator_stats_overview(session: AsyncSession, *, stat_date: date) -> OperatorStatsOverviewOut:
@@ -105,19 +95,17 @@ async def get_operator_stats_overview(session: AsyncSession, *, stat_date: date)
 
     operators: list[OperatorDayStatsOut] = []
     tb_w = tm_w = tb_m = tm_m = 0
+    week = await _period_totals(session, w0, w1)
+    month = await _period_totals(session, m0, m1)
     for u in operators_list:
-        bw = await _count_broadcasts(session, u.id, w0, w1)
-        mw = await _count_mentions(session, u.id, w0, w1)
-        bm = await _count_broadcasts(session, u.id, m0, m1)
-        mm = await _count_mentions(session, u.id, m0, m1)
+        bw, mw, met_w = week.get(u.id, (0, 0, True))
+        bm, mm, met_m = month.get(u.id, (0, 0, True))
         tb_w += bw
         tm_w += mw
         tb_m += bm
         tm_m += mm
         norm_w = MENTIONS_PER_BROADCAST * bw
         norm_m = MENTIONS_PER_BROADCAST * bm
-        met_w = mw >= norm_w if bw > 0 else True
-        met_m = mm >= norm_m if bm > 0 else True
         operators.append(
             OperatorDayStatsOut(
                 operator_id=u.id,

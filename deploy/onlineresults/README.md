@@ -155,8 +155,27 @@ uploads modify events. Use it during the frozen cutover window. The runtime
 publisher validates layout, dates, collisions and uploaded symlinks but does not
 rehash every content file. It never removes aliases or event directories. If a
 folder is renamed/deleted, old aliases remain; an operator must review affected
-public URLs rather than silently deleting them. Invalid/incomplete directory
-names fail the entire publication pass before new aliases are created.
+public URLs rather than silently deleting them. A malformed individual event
+is skipped and the service exits unsuccessfully after publishing valid siblings.
+Duplicate slugs, alias collisions, malformed season/month directories and
+passthrough errors still stop the entire pass before publication.
+Empty folders remain valid. A new alias waits while a regular file ending
+in `.tmp` or `.filepart` is present. Existing aliases remain live. A writer
+needing an atomic first publication must stage under such a temporary name
+until all files are ready. The journal reports waiting counts, invalid events
+and directory age on first publication (an estimate, not transfer duration).
+Watch the service journal for `Waiting for unfinished upload event=` with the
+same slug in two consecutive runs (normally five seconds apart), or any failed
+run. Check the writer before intervening. No temporary file is auto-removed.
+Transfers written directly to final names have no completion signal. The scanner
+cannot guarantee their atomic visibility or hide changes to already live aliases.
+
+For a publisher-only update, first verify the host backup including the old
+script and reviewed plan. Run the Linux tests and the candidate's
+`publish --dry-run --plan /etc/onlineresults/plan001.json`. Resolve failures
+before replacing the installed script atomically with the same owner and mode.
+Observe two timer runs in the service journal and verify existing public URLs.
+Roll back just the script if needed. Do not rerun the migration or replace data.
 
 ## Install publication
 

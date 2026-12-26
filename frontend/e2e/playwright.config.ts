@@ -16,5 +16,6 @@ export default defineConfig({
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1',
     trace: 'on-first-retry',
     ...devices['Desktop Chrome'],
+    ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
   },
 })

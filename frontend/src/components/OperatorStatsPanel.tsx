@@ -47,14 +47,14 @@ const roleRu = (r: string) => {
   return m[r] ?? r
 }
 
-const mentionCell = (v: number, met: boolean) => (
+const mentionCell = (v: number, met: boolean, sessions: number) => !sessions ? '—' : (
   <span
     style={{
       color: met ? '#52c41a' : '#ff7875',
       fontWeight: 600,
     }}
   >
-    {v}
+    {v} · {met ? 'выполнено' : 'есть недобор'}
   </span>
 )
 
@@ -102,7 +102,7 @@ export const OperatorStatsPanel: React.FC<{ compact?: boolean }> = ({ compact })
       key: 'mw',
       width: 150,
       align: 'center',
-      render: (_, r) => mentionCell(r.mentions_week, r.mentions_met_week),
+      render: (_, r) => mentionCell(r.mentions_week, r.mentions_met_week, r.broadcasts_week),
     },
     {
       title: 'Эфиров за месяц',
@@ -116,7 +116,7 @@ export const OperatorStatsPanel: React.FC<{ compact?: boolean }> = ({ compact })
       key: 'mm',
       width: 150,
       align: 'center',
-      render: (_, r) => mentionCell(r.mentions_month, r.mentions_met_month),
+      render: (_, r) => mentionCell(r.mentions_month, r.mentions_met_month, r.broadcasts_month),
     },
   ]
 
@@ -152,7 +152,8 @@ export const OperatorStatsPanel: React.FC<{ compact?: boolean }> = ({ compact })
             Неделя {dayjs(data.week_start).format('DD.MM')} — {dayjs(data.week_end).format('DD.MM.YYYY')}: эфиров{' '}
             {data.total_broadcasts_week}, упоминаний {data.total_mentions_week}. Месяц{' '}
             {dayjs(data.month_start).format('MM.YYYY')}: эфиров {data.total_broadcasts_month}, упоминаний{' '}
-            {data.total_mentions_month}. Норма упоминаний: 6 на каждый эфир — зелёный цвет, если выполнено.
+            {data.total_mentions_month}. План выполнен, когда в каждом эфире есть хотя бы 6 упоминаний.
+            Эфир и все его отметки относятся к дате начала по Москве.
           </Typography.Text>
           <Card
             size={compact ? 'small' : 'default'}

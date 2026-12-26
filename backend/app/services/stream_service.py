@@ -1,15 +1,19 @@
+import hmac
+import json
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import get_settings
 from app.core.timezone import MOSCOW_TZ, add_seconds_to_start, format_moscow_datetime, utc_now
 from app.core.media_urls import build_signed_media_url_from_stored
 from app.models.enums import AuditActionType, UserRole
+from app.models.audit import AuditLog
 from app.models.logo import StreamEventLogo
 from app.models.stream import (
     BroadcastSession,
@@ -69,7 +73,7 @@ def _mention_to_out(mention: SponsorMention) -> SponsorMentionOut:
     )
 
 
-async def _get_event(session: AsyncSession, stream_id: UUID) -> StreamEvent:
+async def _get_event(session: AsyncSession, stream_id: UUID, *, refresh: bool = False) -> StreamEvent:
     result = await session.execute(
         select(StreamEvent)
         .options(
@@ -78,6 +82,7 @@ async def _get_event(session: AsyncSession, stream_id: UUID) -> StreamEvent:
             selectinload(StreamEvent.event_logos).selectinload(StreamEventLogo.logo),
         )
         .where(StreamEvent.id == stream_id)
+        .execution_options(populate_existing=refresh)
     )
     ev = result.scalar_one_or_none()
     if not ev:
@@ -198,7 +203,11 @@ async def _load_assignment_pairs(
     q = (
         select(StreamDayAssignment, User)
         .join(User, StreamDayAssignment.operator_id == User.id)
-        .where(StreamDayAssignment.stream_event_id.in_(stream_ids))
+        .join(StreamEvent, StreamDayAssignment.stream_event_id == StreamEvent.id)
+        .where(
+            StreamDayAssignment.stream_event_id.in_(stream_ids),
+            StreamDayAssignment.day_index.between(1, StreamEvent.duration_days),
+        )
         .order_by(StreamDayAssignment.stream_event_id, StreamDayAssignment.day_index)
     )
     rows = (await session.execute(q)).all()
@@ -359,8 +368,18 @@ async def list_stream_events(
     return items
 
 
+def _edit_version(ev: StreamEvent) -> str:
+    """Cover only fields that the manager form can overwrite, including day-only edits."""
+    snapshot = [
+        "stream-edit-v1", str(ev.id), ev.title, ev.start_date.isoformat(), ev.duration_days, ev.content_url,
+        sorted((d.day_index, d.stream_url, d.server_url, d.stream_key) for d in ev.days),
+    ]
+    payload = json.dumps(snapshot, separators=(",", ":")).encode("utf-8")
+    return hmac.digest(get_settings().jwt_secret.encode("utf-8"), payload, "sha256").hex()
+
+
 async def get_stream_event_detail(session: AsyncSession, stream_id: UUID) -> StreamEventDetailOut:
-    ev = await _get_event(session, stream_id)
+    ev = await _get_event(session, stream_id, refresh=True)
     ev.days.sort(key=lambda d: d.day_index)
     locked_by_display_name = await _locked_by_display_name(session, ev.locked_by_user_id)
     day_assignments = await _day_assignments_out(session, stream_id)
@@ -392,6 +411,7 @@ async def get_stream_event_detail(session: AsyncSession, stream_id: UUID) -> Str
         key=lambda b: (
             b.day_index,
             -(b.ended_at.timestamp() if b.ended_at else 0.0),
+            -b.id.int,
         ),
     )
     ended_broadcasts = [
@@ -412,6 +432,7 @@ async def get_stream_event_detail(session: AsyncSession, stream_id: UUID) -> Str
     )
     return StreamEventDetailOut(
         id=ev.id,
+        edit_version=_edit_version(ev),
         title=ev.title,
         start_date=ev.start_date,
         duration_days=ev.duration_days,
@@ -463,6 +484,20 @@ async def _sync_days(
                 )
             )
     to_remove = [d for d in existing.values() if d.day_index > duration_days]
+    if to_remove:
+        assigned_day = await session.scalar(
+            select(StreamDayAssignment.day_index)
+            .where(
+                StreamDayAssignment.stream_event_id == stream_event_id,
+                StreamDayAssignment.day_index > duration_days,
+            )
+            .order_by(StreamDayAssignment.day_index).limit(1)
+        )
+        if assigned_day is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Сначала снимите назначение оператора за день {assigned_day}",
+            )
     for d in to_remove:
         sess_count = await session.execute(
             select(func.count())
@@ -526,7 +561,11 @@ async def create_stream_event(session: AsyncSession, *, actor: User, data: Strea
 
 
 async def update_stream_event(session: AsyncSession, *, actor: User, stream_id: UUID, data: StreamEventUpdate) -> StreamEventDetailOut:
-    ev = await _get_event(session, stream_id)
+    # Serialize shortening with assignment of days on the same event.
+    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
+    ev = await _get_event(session, stream_id, refresh=True)
+    if not hmac.compare_digest(data.expected_version, _edit_version(ev)):
+        raise HTTPException(status_code=409, detail="Данные мероприятия изменились. Загрузите новую версию.")
     before_urls = {(d.day_index, (d.stream_url or "").strip()) for d in ev.days}
     before = {
         "title": ev.title,
@@ -605,6 +644,7 @@ async def lock_stream(
     assign_user_id: UUID | None,
     day_indices: list[int] | None,
 ) -> StreamEventDetailOut:
+    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
     ev = await _get_event(session, stream_id)
     if actor.role == UserRole.STREAM_MANAGER:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
@@ -864,6 +904,8 @@ async def start_broadcast(session: AsyncSession, *, actor: User, stream_id: UUID
 
 
 async def stop_broadcast(session: AsyncSession, *, actor: User, stream_id: UUID, day_index: int) -> None:
+    # Serialize the transition to "latest completed" with start-time corrections.
+    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
     ev = await _get_event(session, stream_id)
     result = await session.execute(
         select(BroadcastSession).where(
@@ -899,41 +941,29 @@ async def realign_broadcast_actual_start(
     stream_id: UUID,
     day_index: int,
     actual_started_at: datetime,
+    broadcast_session_id: UUID | None = None,
 ) -> BroadcastSessionOut:
     """Сдвигает started_at на фактическое время и добавляет дельту ко всем таймкодам упоминаний."""
     if day_index < 1 or day_index > 5:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректный день")
+    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
     ev = await _get_event(session, stream_id)
     if day_index > ev.duration_days:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="День вне длительности мероприятия")
 
-    result = await session.execute(
+    query = (
         select(BroadcastSession)
         .options(selectinload(BroadcastSession.mentions).selectinload(SponsorMention.adjustments))
-        .where(
-            and_(
-                BroadcastSession.stream_event_id == stream_id,
-                BroadcastSession.day_index == day_index,
-                BroadcastSession.ended_at.is_(None),
-            )
-        )
+        .where(BroadcastSession.stream_event_id == stream_id, BroadcastSession.day_index == day_index)
+        .execution_options(populate_existing=True)
+        .with_for_update()
     )
-    bs = result.scalar_one_or_none()
-    if bs is None:
-        result_ended = await session.execute(
-            select(BroadcastSession)
-            .options(selectinload(BroadcastSession.mentions).selectinload(SponsorMention.adjustments))
-            .where(
-                and_(
-                    BroadcastSession.stream_event_id == stream_id,
-                    BroadcastSession.day_index == day_index,
-                    BroadcastSession.ended_at.isnot(None),
-                )
-            )
-            .order_by(BroadcastSession.ended_at.desc())
-            .limit(1)
-        )
-        bs = result_ended.scalar_one_or_none()
+    if broadcast_session_id is not None:
+        query = query.where(BroadcastSession.id == broadcast_session_id)
+    sessions = (await session.scalars(query.order_by(BroadcastSession.id).limit(2))).all()
+    if len(sessions) > 1:
+        raise HTTPException(status_code=409, detail="На этот день несколько эфиров. Обновите страницу и выберите эфир.")
+    bs = sessions[0] if sessions else None
     if not bs:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -946,10 +976,28 @@ async def realign_broadcast_actual_start(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Недостаточно прав для правки времени начала этого завершённого эфира",
             )
+        if actor.role == UserRole.OPERATOR:
+            latest = await session.scalar(
+                select(BroadcastSession.id)
+                .where(
+                    BroadcastSession.stream_event_id == stream_id,
+                    BroadcastSession.day_index == day_index,
+                    BroadcastSession.ended_at.is_not(None),
+                )
+                .order_by(BroadcastSession.ended_at.desc(), BroadcastSession.id.desc())
+                .limit(1)
+            )
+            if latest != bs.id:
+                raise HTTPException(status_code=403, detail="Оператор может править только последний завершённый эфир дня")
     elif not _can_realign_broadcast_start(actor, ev, bs.operator_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
 
     new_started_utc = _datetime_to_utc(actual_started_at)
+    ended = bs.ended_at
+    if ended is not None and ended.tzinfo is None:
+        ended = ended.replace(tzinfo=timezone.utc)
+    if ended is not None and new_started_utc > ended:
+        raise HTTPException(status_code=400, detail="Начало эфира не может быть позже его окончания")
     old_started = bs.started_at
     if old_started.tzinfo is None:
         old_started = old_started.replace(tzinfo=timezone.utc)
@@ -1036,24 +1084,46 @@ async def realign_broadcast_actual_start(
     )
 
 
-async def add_sponsor_mention(session: AsyncSession, *, actor: User, broadcast_session_id: UUID) -> SponsorMentionOut:
+async def add_sponsor_mention(
+    session: AsyncSession, *, actor: User, broadcast_session_id: UUID, operation_id: UUID | None = None
+) -> SponsorMentionOut:
     result = await session.execute(
         select(BroadcastSession)
-        .options(selectinload(BroadcastSession.stream_event), selectinload(BroadcastSession.mentions))
+        .options(selectinload(BroadcastSession.stream_event))
         .where(BroadcastSession.id == broadcast_session_id)
+        .with_for_update()
     )
     bs = result.scalar_one_or_none()
-    if not bs or bs.ended_at is not None:
+    if not bs:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Сессия эфира неактивна")
     ev = bs.stream_event
     if not _can_control_broadcast(actor, ev, bs.operator_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    # The existing PK stores a stable identity scoped to the session and author.
+    mention_id = uuid5(bs.id, f"{actor.id}:{operation_id}") if operation_id else None
+    if mention_id is not None:
+        previous = await session.scalar(
+            select(SponsorMention)
+            .where(SponsorMention.id == mention_id, SponsorMention.broadcast_session_id == bs.id)
+            .options(selectinload(SponsorMention.adjustments), selectinload(SponsorMention.broadcast_session))
+        )
+        if previous is not None:
+            return _mention_to_out(previous)
+        if await session.scalar(select(AuditLog.id).where(
+            AuditLog.entity_type == "sponsor_mention",
+            AuditLog.entity_id == str(mention_id),
+            AuditLog.action_type == AuditActionType.MENTION_CREATE.value,
+        ).limit(1)):
+            raise HTTPException(status_code=409, detail="Эта отметка уже удалена")
+    if bs.ended_at is not None:
+        raise HTTPException(status_code=400, detail="Сессия эфира неактивна")
     start = bs.started_at if bs.started_at.tzinfo else bs.started_at.replace(tzinfo=timezone.utc)
     now = utc_now()
     offset = int((now - start).total_seconds())
     if offset < 0:
         offset = 0
     mention = SponsorMention(
+        id=mention_id,
         broadcast_session_id=bs.id,
         original_offset_sec=offset,
         adjusted_offset_sec=offset,

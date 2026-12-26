@@ -1,4 +1,4 @@
-import { Alert, App as AntApp, Card, Col, Empty, Row, Space, Tag, Typography } from 'antd'
+import { Alert, App as AntApp, Button, Card, Col, Empty, Row, Space, Spin, Tag, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import React, { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -35,7 +35,7 @@ export const OperatorHomePage: React.FC = () => {
   const [seasonFilter, setSeasonFilter] = useState<SeasonFilter>(() => currentSeasonYear())
   const [category, setCategory] = useState<StreamCategory>('all')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['streams'],
     queryFn: async () => (await apiFetch('/stream-events')) as StreamEventListOut[],
   })
@@ -102,7 +102,12 @@ export const OperatorHomePage: React.FC = () => {
         resultCount={visibleEvents.length}
       />
 
-      {!isLoading && visibleEvents.length === 0 ? (
+      {isError && (
+        <Alert type="error" showIcon
+          message={data ? 'Не удалось обновить список. Показаны сохранённые данные.' : 'Не удалось загрузить мероприятия'}
+          action={<Button loading={isFetching} onClick={() => void refetch()}>Повторить</Button>} />
+      )}
+      {isLoading ? <Spin aria-label="Загрузка мероприятий" /> : !isError && visibleEvents.length === 0 ? (
         <Empty description="Нет мероприятий в выбранном периоде" />
       ) : (
         <Row gutter={[16, 16]}>

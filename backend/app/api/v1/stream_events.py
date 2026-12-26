@@ -77,10 +77,14 @@ async def create_stream(
 async def update_stream(
     stream_id: UUID,
     body: StreamEventUpdate,
+    request: Request,
     actor: ManagerOrAdmin,
     session: AsyncSession = Depends(get_db),
 ) -> StreamEventDetailOut:
-    return await stream_service.update_stream_event(session, actor=actor, stream_id=stream_id, data=body)
+    detail = await stream_service.update_stream_event(session, actor=actor, stream_id=stream_id, data=body)
+    hub: StreamEventHub = request.app.state.ws_hub
+    await hub.publish(stream_id, {"type": "stream_updated", "payload": {"stream_id": str(stream_id)}})
+    return detail
 
 
 @router.delete("/{stream_id}", status_code=204)
@@ -186,6 +190,7 @@ async def realign_broadcast_actual_start_route(
         stream_id=stream_id,
         day_index=day_index,
         actual_started_at=body.actual_started_at,
+        broadcast_session_id=body.broadcast_session_id,
     )
     hub: StreamEventHub = request.app.state.ws_hub
     await hub.publish(
