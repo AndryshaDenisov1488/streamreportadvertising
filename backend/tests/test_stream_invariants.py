@@ -30,7 +30,7 @@ async def store(monkeypatch):
     try:
         # Only the test dialect needs a rendering for the audit payload type.
         compiler = engine.sync_engine.dialect.type_compiler_instance
-        monkeypatch.setattr(compiler, "visit_JSONB", lambda *a, **kw: "JSON", raising=False)
+        monkeypatch.setattr(compiler, "visit_JSONB", lambda *_args, **_kwargs: "JSON", raising=False)
         async with engine.begin() as conn:
             for model in (User, StreamEvent, StreamDay, StreamDayAssignment, BroadcastSession,
                           SponsorMention, MentionAdjustment, Logo, StreamEventLogo, AuditLog):

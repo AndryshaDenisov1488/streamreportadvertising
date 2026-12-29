@@ -23,12 +23,6 @@ export type UserOut = {
   created_at: string
 }
 
-export type UserCreatedOut = {
-  user: UserOut
-  welcome_email_queued: boolean
-  welcome_email_skipped_reason: string | null
-}
-
 export type DashboardSummaryOut = {
   role: string
   title: string
@@ -51,14 +45,14 @@ export type StreamEventTemplateOut = {
   created_at: string
 }
 
-export type DayAssignmentOut = {
+type DayAssignmentOut = {
   day_index: number
   operator_id: string
   operator_display_name: string
   operator_email: string
 }
 
-export type StreamDayLinkOut = {
+type StreamDayLinkOut = {
   day_index: number
   stream_url: string
 }
@@ -99,7 +93,7 @@ export type FfkmAdminSyncResult = {
   errors: string[]
 }
 
-export type StreamDayOut = {
+type StreamDayOut = {
   id: string
   day_index: number
   stream_url: string
@@ -107,7 +101,7 @@ export type StreamDayOut = {
   stream_key: string
 }
 
-export type BroadcastSessionOut = {
+type BroadcastSessionOut = {
   id: string
   stream_event_id: string
   day_index: number
@@ -130,7 +124,7 @@ export type BroadcastChecklistOut = {
   updated_at: string
 }
 
-export type StreamLogoItemOut = {
+type StreamLogoItemOut = {
   id: string
   filename_original: string
   public_url: string
@@ -196,21 +190,4 @@ export type AuditLogOut = {
   payload_before: Record<string, unknown> | null
   payload_after: Record<string, unknown> | null
   created_at: string
-}
-
-export type ReportMentionsOut = {
-  items: {
-    mention_id: string
-    stream_event_id: string
-    stream_title: string
-    event_day_date: string
-    day_index: number
-    broadcast_session_id: string
-    original_timecode: string
-    adjusted_timecode: string
-    absolute_moscow_adjusted: string
-    is_adjusted: boolean
-    mention_created_at: string
-  }[]
-  total: number
 }

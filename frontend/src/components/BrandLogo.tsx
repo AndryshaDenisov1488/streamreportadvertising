@@ -1,7 +1,7 @@
 import React from 'react'
 
 /** Статика из `public/` — попадает в корень `dist` при сборке */
-export const MAINSTREAM_LOGO_SRC = '/mainstream-logo.png'
+const MAINSTREAM_LOGO_SRC = '/mainstream-logo.png'
 
 type BrandLogoProps = {
   /** Высота логотипа, ширина подбирается автоматически */

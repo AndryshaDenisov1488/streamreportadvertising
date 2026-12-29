@@ -119,12 +119,7 @@ def reject_links(path):
     return uploading
 
 
-def make_plan(root, overrides=None, exclude_sources=None):
-    """Plan only dated root folders and season children; leave assets untouched."""
-    overrides = overrides or {}
-    excluded = set(exclude_sources or [])
-    if len(excluded) != len(exclude_sources or []):
-        fail('Duplicate excluded source')
+def _legacy_sources(root, overrides):
     sources = []
     for item in sorted(root.iterdir()):
         if item.name.startswith('.') or not item.is_dir() or item.is_symlink():
@@ -144,6 +139,16 @@ def make_plan(root, overrides=None, exclude_sources=None):
         assert_parents(root, source)
         if source not in sources:
             sources.append(source)
+    return sources
+
+
+def make_plan(root, overrides=None, exclude_sources=None):
+    """Plan only dated root folders and season children; leave assets untouched."""
+    overrides = overrides or {}
+    excluded = set(exclude_sources or [])
+    if len(excluded) != len(exclude_sources or []):
+        fail('Duplicate excluded source')
+    sources = _legacy_sources(root, overrides)
     entries = []
     passthrough = []
     used_overrides = set()
@@ -177,37 +182,29 @@ def make_plan(root, overrides=None, exclude_sources=None):
     return plan
 
 
-def validate_plan(root, plan):
-    if plan.get('version') != VERSION or plan.get('root') != str(root):
-        fail('Plan version/root mismatch')
-    seen_sources, seen_slugs, seen_aliases = set(), set(), set()
-    for entry in plan['entries']:
-        source = relative(entry['source'])
-        slug = entry['slug']
-        if len(relative(slug).parts) != 1 or slug.startswith('.'):
-            fail('Invalid event slug')
-        if len(source.parts) not in (1, 2) or source.name != slug:
-            fail('Invalid original source')
-        if any(part.startswith('.') for part in source.parts):
-            fail('Hidden directories cannot be migration sources')
-        day = date.fromisoformat(entry['date'])
-        if entry['season'] != season_for(day) or entry['month'] != MONTH_DIRS[day.month - 1]:
-            fail('Event date does not match storage season/month')
-        canonical = entry.get('canonical', True)
-        if not isinstance(canonical, bool):
-            fail('canonical must be boolean')
-        expected = {str(source), slug, f"{entry['season']}/{slug}"} if canonical else {str(source)}
-        if set(entry['aliases']) != expected:
-            fail('Unexpected aliases in migration plan')
-        if str(source) in seen_sources or slug in seen_slugs or seen_aliases & expected:
-            fail(f'Duplicate source, slug or alias: {slug}')
-        seen_sources.add(str(source))
-        seen_slugs.add(slug)
-        seen_aliases.update(expected)
-    for source in seen_sources:
-        if any(str(parent) in seen_sources for parent in relative(source).parents if str(parent) != '.'):
-            fail('Overlapping source directories')
-    for entry in plan.get('passthrough', []):
+def _validated_aliases(entry):
+    source = relative(entry['source'])
+    slug = entry['slug']
+    if len(relative(slug).parts) != 1 or slug.startswith('.'):
+        fail('Invalid event slug')
+    if len(source.parts) not in (1, 2) or source.name != slug:
+        fail('Invalid original source')
+    if any(part.startswith('.') for part in source.parts):
+        fail('Hidden directories cannot be migration sources')
+    day = date.fromisoformat(entry['date'])
+    if entry['season'] != season_for(day) or entry['month'] != MONTH_DIRS[day.month - 1]:
+        fail('Event date does not match storage season/month')
+    canonical = entry.get('canonical', True)
+    if not isinstance(canonical, bool):
+        fail('canonical must be boolean')
+    expected = {str(source), slug, f"{entry['season']}/{slug}"} if canonical else {str(source)}
+    if set(entry['aliases']) != expected:
+        fail('Unexpected aliases in migration plan')
+    return (source, slug, expected)
+
+
+def _validate_passthrough(entries, seen_sources, seen_slugs, seen_aliases):
+    for entry in entries:
         source = relative(entry['source'])
         day = event_date(entry['slug'])
         if (len(source.parts) != 2 or source.name != entry['slug']
@@ -225,6 +222,23 @@ def validate_plan(root, plan):
         seen_sources.add(source.as_posix())
         seen_slugs.add(entry['slug'])
         seen_aliases.add(source.as_posix())
+
+
+def validate_plan(root, plan):
+    if plan.get('version') != VERSION or plan.get('root') != str(root):
+        fail('Plan version/root mismatch')
+    seen_sources, seen_slugs, seen_aliases = set(), set(), set()
+    for entry in plan['entries']:
+        source, slug, expected = _validated_aliases(entry)
+        if str(source) in seen_sources or slug in seen_slugs or seen_aliases & expected:
+            fail(f'Duplicate source, slug or alias: {slug}')
+        seen_sources.add(str(source))
+        seen_slugs.add(slug)
+        seen_aliases.update(expected)
+    for source in seen_sources:
+        if any(str(parent) in seen_sources for parent in relative(source).parents if str(parent) != '.'):
+            fail('Overlapping source directories')
+    _validate_passthrough(plan.get('passthrough', []), seen_sources, seen_slugs, seen_aliases)
     # A top-level alias must never double as a parent season directory.
     for entry in plan['entries']:
         if valid_season(entry['slug']):
@@ -397,22 +411,53 @@ def publish(root, plan=None, gid=None, dry_run=False, *, status_file=None):
     return result
 
 
-def _publish(root, plan, gid, dry_run, stats):
-    """Publish new folders, including empty uploads; never move/remove old data."""
-    overrides = {}
-    legacy = {}
-    if plan:
-        validate_plan(root, plan)
-        check_passthrough(root, plan, require_placeholder=True)
-        for entry in plan['entries']:
-            overrides[(entry['season'], entry['month'], entry['slug'])] = entry['date']
-            legacy[(entry['season'], entry['month'], entry['slug'])] = entry['aliases']
+def _publish_candidates(root, candidates, waiting, invalid):
+    validated = len(candidates)
+    for event, aliases, missing, original in candidates:
+        if not missing:
+            continue
+        # SFTP can rename a folder or start an upload while siblings are scanned.
+        try:
+            real_directory(event)
+            if not os.path.samestat(original, event.lstat()):
+                fail('Event directory changed during validation')
+            if reject_links(event):
+                waiting.append(event.name)
+                validated -= 1
+                continue
+            modified = event.stat().st_mtime
+        except (ValueError, OSError) as exc:
+            invalid.append(f'{str(event)!r}: {str(exc)!r}')
+            continue
+        try:
+            for value in aliases:
+                publish_alias(root, value, event)
+        except FileExistsError:
+            raise  # Collision after preflight: stop without replacing the new file.
+        except OSError as exc:
+            invalid.append(f'{str(event)!r}: {str(exc)!r}')
+            continue
+        print(f'Published {event.name!r} directory_age_s={max(0, time.time() - modified):.1f}')
+    return validated
+
+
+def _aliases_missing(root, aliases, event):
+    missing = False
+    for value in aliases:
+        alias = root / relative(value)
+        assert_parents(root, alias)
+        if (alias.exists() or alias.is_symlink()) and not managed_link(alias, event):
+            fail(f'Public alias collision: {alias}')
+        if not alias.is_symlink():
+            missing = True
+    return missing
+
+
+def _storage_candidates(root, plan, overrides, legacy, waiting, invalid):
     storage = root / '.events'
     real_directory(storage)
     passthrough = {(entry['season'], entry['slug']) for entry in (plan or {}).get('passthrough', [])}
     candidates, slugs = [], {slug for _, slug in passthrough}
-    invalid = []
-    waiting = []
     for season in sorted(storage.iterdir()):
         real_directory(season)
         if not valid_season(season.name):
@@ -443,45 +488,29 @@ def _publish(root, plan, gid, dry_run, stats):
                     continue
                 # Alias collisions still abort the entire preflight before any write.
                 aliases = legacy.get(key, [event.name, f'{season.name}/{event.name}'])
-                missing = False
-                for value in aliases:
-                    alias = root / relative(value)
-                    assert_parents(root, alias)
-                    if (alias.exists() or alias.is_symlink()) and not managed_link(alias, event):
-                        fail(f'Public alias collision: {alias}')
-                    if not alias.is_symlink():
-                        missing = True
+                missing = _aliases_missing(root, aliases, event)
                 if missing and uploading:
                     waiting.append(event.name)
                     continue
                 candidates.append((event, aliases, missing, original))
+    return candidates
+
+
+def _publish(root, plan, gid, dry_run, stats):
+    """Publish new folders, including empty uploads; never move/remove old data."""
+    overrides = {}
+    legacy = {}
+    if plan:
+        validate_plan(root, plan)
+        check_passthrough(root, plan, require_placeholder=True)
+        for entry in plan['entries']:
+            overrides[(entry['season'], entry['month'], entry['slug'])] = entry['date']
+            legacy[(entry['season'], entry['month'], entry['slug'])] = entry['aliases']
+    waiting, invalid = [], []
+    candidates = _storage_candidates(root, plan, overrides, legacy, waiting, invalid)
     validated = len(candidates)
     if not dry_run:
-        for event, aliases, missing, original in candidates:
-            if not missing:
-                continue
-            # SFTP can rename a folder or start an upload while siblings are scanned.
-            try:
-                real_directory(event)
-                if not os.path.samestat(original, event.lstat()):
-                    fail('Event directory changed during validation')
-                if reject_links(event):
-                    waiting.append(event.name)
-                    validated -= 1
-                    continue
-                modified = event.stat().st_mtime
-            except (ValueError, OSError) as exc:
-                invalid.append(f'{str(event)!r}: {str(exc)!r}')
-                continue
-            try:
-                for value in aliases:
-                    publish_alias(root, value, event)
-            except FileExistsError:
-                raise  # Collision after preflight: stop without replacing the new file.
-            except OSError as exc:
-                invalid.append(f'{str(event)!r}: {str(exc)!r}')
-                continue
-            print(f'Published {event.name!r} directory_age_s={max(0, time.time() - modified):.1f}')
+        validated = _publish_candidates(root, candidates, waiting, invalid)
     stats["waiting"] = len(waiting)
     for slug in waiting:
         print(f'Waiting for unfinished upload event={slug!r}', file=sys.stderr)

@@ -3,11 +3,11 @@ import dayjs, { type Dayjs } from 'dayjs'
 /** Season year = July start year (01.07.Y — 30.06.Y+1). */
 export type SeasonFilter = number | 'all'
 
-export const seasonYearFor = (d: Dayjs): number => (d.month() >= 6 ? d.year() : d.year() - 1)
+const seasonYearFor = (d: Dayjs): number => (d.month() >= 6 ? d.year() : d.year() - 1)
 
 export const currentSeasonYear = (today: Dayjs = dayjs()): number => seasonYearFor(today)
 
-export const seasonBounds = (season: number): [Dayjs, Dayjs] => [
+const seasonBounds = (season: number): [Dayjs, Dayjs] => [
   dayjs(`${season}-07-01`).startOf('day'),
   dayjs(`${season + 1}-06-30`).endOf('day'),
 ]

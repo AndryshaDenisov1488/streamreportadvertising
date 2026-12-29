@@ -245,18 +245,7 @@ class RecoveryPlan:
         return bool(self.event_inserts or self.event_updates or self.day_inserts or self.day_updates)
 
 
-def build_recovery_plan(
-    *,
-    current_users: list[dict[str, Any]],
-    legacy_users: list[dict[str, Any]],
-    current_events: list[dict[str, Any]],
-    legacy_events: list[dict[str, Any]],
-    current_days: list[dict[str, Any]],
-    legacy_days: list[dict[str, Any]],
-    cutoff: date = CUTOFF_DATE,
-) -> RecoveryPlan:
-    plan = RecoveryPlan(cutoff_date=cutoff.isoformat())
-
+def _user_resolver(plan, current_users, legacy_users):
     by_email: dict[str, dict[str, Any]] = {}
     for row in current_users:
         email = _email(row)
@@ -282,6 +271,42 @@ def build_recovery_plan(
         if user_id is None or is_blank(user_id):
             return None
         return plan.user_remap.get(_key(user_id))
+    return resolve_user
+
+
+def _qualifying_days(plan, legacy_events, legacy_days, cutoff):
+    legacy_event_by_id = {_key(row["id"]): row for row in legacy_events}
+    qualifying_days: dict[str, list[dict[str, Any]]] = {}
+    for row in legacy_days:
+        event_id = _key(row.get("stream_event_id"))
+        legacy_event = legacy_event_by_id.get(event_id)
+        if legacy_event is None:
+            plan.skipped_days += 1
+            continue
+        day_date = business_date(legacy_event.get("start_date"), row.get("day_index"))
+        if day_date is None or day_date >= cutoff:
+            plan.skipped_days += 1
+            continue
+        if is_blank(row.get("stream_url")):
+            plan.skipped_days += 1
+            continue
+        qualifying_days.setdefault(event_id, []).append(row)
+    return qualifying_days
+
+
+def build_recovery_plan(
+    *,
+    current_users: list[dict[str, Any]],
+    legacy_users: list[dict[str, Any]],
+    current_events: list[dict[str, Any]],
+    legacy_events: list[dict[str, Any]],
+    current_days: list[dict[str, Any]],
+    legacy_days: list[dict[str, Any]],
+    cutoff: date = CUTOFF_DATE,
+) -> RecoveryPlan:
+    plan = RecoveryPlan(cutoff_date=cutoff.isoformat())
+
+    resolve_user = _user_resolver(plan, current_users, legacy_users)
 
     current_event_ids = {_key(row["id"]) for row in current_events}
     current_by_id = {_key(row["id"]): row for row in current_events}
@@ -382,22 +407,7 @@ def build_recovery_plan(
             return current
         return None
 
-    legacy_event_by_id = {_key(row["id"]): row for row in legacy_events}
-    qualifying_days: dict[str, list[dict[str, Any]]] = {}
-    for row in legacy_days:
-        event_id = _key(row.get("stream_event_id"))
-        legacy_event = legacy_event_by_id.get(event_id)
-        if legacy_event is None:
-            plan.skipped_days += 1
-            continue
-        day_date = business_date(legacy_event.get("start_date"), row.get("day_index"))
-        if day_date is None or day_date >= cutoff:
-            plan.skipped_days += 1
-            continue
-        if is_blank(row.get("stream_url")):
-            plan.skipped_days += 1
-            continue
-        qualifying_days.setdefault(event_id, []).append(row)
+    qualifying_days = _qualifying_days(plan, legacy_events, legacy_days, cutoff)
 
     current_day_index: dict[tuple[str, int], dict[str, Any]] = {}
     for row in current_days:

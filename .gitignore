@@ -19,6 +19,7 @@ htmlcov/
 # Node
 node_modules/
 dist/
+frontend/storybook-static/
 *.tsbuildinfo
 *.log
 npm-debug.log*

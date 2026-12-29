@@ -104,36 +104,7 @@ def _blank_patch(current: dict[str, Any], legacy: dict[str, Any], fields: tuple[
     return patch
 
 
-def build_merge_plan(
-    *,
-    current_users: list[dict[str, Any]],
-    legacy_users: list[dict[str, Any]],
-    current_events: list[dict[str, Any]],
-    legacy_events: list[dict[str, Any]],
-    current_days: list[dict[str, Any]],
-    legacy_days: list[dict[str, Any]],
-    current_assignments: list[dict[str, Any]],
-    legacy_assignments: list[dict[str, Any]],
-    current_sessions: list[dict[str, Any]],
-    legacy_sessions: list[dict[str, Any]],
-    current_mentions: list[dict[str, Any]],
-    legacy_mentions: list[dict[str, Any]],
-    current_adjustments: list[dict[str, Any]],
-    legacy_adjustments: list[dict[str, Any]],
-    current_templates: list[dict[str, Any]] | None = None,
-    legacy_templates: list[dict[str, Any]] | None = None,
-    current_logos: list[dict[str, Any]] | None = None,
-    legacy_logos: list[dict[str, Any]] | None = None,
-    current_event_logos: list[dict[str, Any]] | None = None,
-    legacy_event_logos: list[dict[str, Any]] | None = None,
-    current_checklists: list[dict[str, Any]] | None = None,
-    legacy_checklists: list[dict[str, Any]] | None = None,
-    current_notifications: list[dict[str, Any]] | None = None,
-    legacy_notifications: list[dict[str, Any]] | None = None,
-    current_audit: list[dict[str, Any]] | None = None,
-    legacy_audit: list[dict[str, Any]] | None = None,
-) -> MergePlan:
-    plan = MergePlan()
+def _merge_users(plan, current_users, legacy_users):
     current_user_ids = {_key(row["id"]) for row in current_users}
     by_email = {_email(row): row for row in current_users if _email(row)}
     inserted_user_ids: set[str] = set()
@@ -177,7 +148,29 @@ def build_merge_plan(
         if mapped in known_users:
             return mapped
         return None
+    return resolve_user
 
+
+def _matching_events(current_events, signature, tournament_id, claimed_event_ids, inserted_event_ids):
+    candidates = []
+    for current in current_events:
+        current_id = _key(current["id"])
+        if current_id in claimed_event_ids or current_id in inserted_event_ids:
+            continue
+        if _event_signature(current) != signature:
+            continue
+        current_tournament = current.get("ffkm_admin_tournament_id")
+        if (
+            current_tournament is not None
+            and tournament_id is not None
+            and current_tournament != tournament_id
+        ):
+            continue
+        candidates.append(current)
+    return candidates
+
+
+def _merge_events(plan, current_events, legacy_events, resolve_user):
     current_event_ids = {_key(row["id"]) for row in current_events}
     by_tournament = {
         row["ffkm_admin_tournament_id"]: row
@@ -215,21 +208,7 @@ def build_merge_plan(
             continue
         signature = _event_signature(row)
         if signature is not None:
-            candidates = []
-            for current in current_events:
-                current_id = _key(current["id"])
-                if current_id in claimed_event_ids or current_id in inserted_event_ids:
-                    continue
-                if _event_signature(current) != signature:
-                    continue
-                current_tournament = current.get("ffkm_admin_tournament_id")
-                if (
-                    current_tournament is not None
-                    and tournament_id is not None
-                    and current_tournament != tournament_id
-                ):
-                    continue
-                candidates.append(current)
+            candidates = _matching_events(current_events, signature, tournament_id, claimed_event_ids, inserted_event_ids)
             if len(candidates) == 1:
                 link_event(candidates[0], row, old_id)
                 continue
@@ -256,7 +235,10 @@ def build_merge_plan(
         if mapped in current_event_ids or mapped in inserted_event_ids:
             return mapped
         return None
+    return resolve_event, events_by_id, inserted_event_ids
 
+
+def _merge_days(plan, current_days, legacy_days, resolve_event, events_by_id, inserted_event_ids):
     day_index: dict[tuple[str, int], dict[str, Any]] = {
         (_key(row["stream_event_id"]), int(row["day_index"])): row for row in current_days
     }
@@ -298,6 +280,8 @@ def build_merge_plan(
                 continue
             plan.duration_updates.append({"id": event_id, "duration_days": top_day})
 
+
+def _merge_assignments(plan, current_assignments, legacy_assignments, resolve_event, resolve_user):
     assignment_keys = {
         (_key(row["stream_event_id"]), int(row["day_index"])) for row in current_assignments
     }
@@ -318,6 +302,8 @@ def build_merge_plan(
         plan.assignment_inserts.append(new_row)
         assignment_keys.add(key)
 
+
+def _merge_sessions(plan, current_sessions, legacy_sessions, resolve_event, resolve_user):
     session_ids = {_key(row["id"]) for row in current_sessions}
     open_days = {
         (_key(row["stream_event_id"]), int(row["day_index"]))
@@ -346,7 +332,10 @@ def build_merge_plan(
         session_ids.add(old_id)
         if new_row.get("ended_at") is None:
             open_days.add((event_id, int(new_row["day_index"])))
+    return kept_sessions
 
+
+def _merge_mentions(plan, current_mentions, legacy_mentions, kept_sessions):
     mention_ids = {_key(row["id"]) for row in current_mentions}
     kept_mentions = set(mention_ids)
     for row in legacy_mentions:
@@ -359,7 +348,10 @@ def build_merge_plan(
         plan.mention_inserts.append(dict(row))
         kept_mentions.add(old_id)
         mention_ids.add(old_id)
+    return kept_mentions
 
+
+def _merge_adjustments(plan, current_adjustments, legacy_adjustments, kept_mentions, resolve_user):
     adjustment_ids = {_key(row["id"]) for row in current_adjustments}
     for row in legacy_adjustments:
         if _key(row["id"]) in adjustment_ids:
@@ -374,10 +366,8 @@ def build_merge_plan(
         new_row["editor_user_id"] = editor_id
         plan.adjustment_inserts.append(new_row)
 
-    _copy_by_id(plan.template_inserts, current_templates or [], legacy_templates or [], rewrite=lambda row: {
-        **row,
-        "created_by_id": resolve_user(row.get("created_by_id")),
-    })
+
+def _merge_logos(plan, current_logos, legacy_logos, current_event_logos, legacy_event_logos, resolve_event):
     _copy_by_id(plan.logo_inserts, current_logos or [], legacy_logos or [])
     logo_ids = {_key(row["id"]) for row in (current_logos or [])} | {_key(row["id"]) for row in plan.logo_inserts}
     event_logo_pairs = {
@@ -397,6 +387,8 @@ def build_merge_plan(
         plan.event_logo_inserts.append(new_row)
         event_logo_pairs.add(pair)
 
+
+def _merge_checklists(plan, current_checklists, legacy_checklists, resolve_event, resolve_user):
     checklist_keys = {
         (_key(row["stream_event_id"]), _key(row["user_id"]), int(row["day_index"]))
         for row in (current_checklists or [])
@@ -416,6 +408,8 @@ def build_merge_plan(
         plan.checklist_inserts.append(new_row)
         checklist_keys.add(key)
 
+
+def _merge_history(plan, current_notifications, legacy_notifications, current_audit, legacy_audit, resolve_user):
     for row in legacy_notifications or []:
         user_id = resolve_user(row.get("user_id"))
         if user_id is None or _key(row["id"]) in {_key(item["id"]) for item in (current_notifications or [])}:
@@ -432,6 +426,61 @@ def build_merge_plan(
         if row.get("user_id") is not None:
             new_row["user_id"] = resolve_user(row.get("user_id"))
         plan.audit_inserts.append(new_row)
+
+
+def build_merge_plan(
+    *,
+    current_users: list[dict[str, Any]],
+    legacy_users: list[dict[str, Any]],
+    current_events: list[dict[str, Any]],
+    legacy_events: list[dict[str, Any]],
+    current_days: list[dict[str, Any]],
+    legacy_days: list[dict[str, Any]],
+    current_assignments: list[dict[str, Any]],
+    legacy_assignments: list[dict[str, Any]],
+    current_sessions: list[dict[str, Any]],
+    legacy_sessions: list[dict[str, Any]],
+    current_mentions: list[dict[str, Any]],
+    legacy_mentions: list[dict[str, Any]],
+    current_adjustments: list[dict[str, Any]],
+    legacy_adjustments: list[dict[str, Any]],
+    current_templates: list[dict[str, Any]] | None = None,
+    legacy_templates: list[dict[str, Any]] | None = None,
+    current_logos: list[dict[str, Any]] | None = None,
+    legacy_logos: list[dict[str, Any]] | None = None,
+    current_event_logos: list[dict[str, Any]] | None = None,
+    legacy_event_logos: list[dict[str, Any]] | None = None,
+    current_checklists: list[dict[str, Any]] | None = None,
+    legacy_checklists: list[dict[str, Any]] | None = None,
+    current_notifications: list[dict[str, Any]] | None = None,
+    legacy_notifications: list[dict[str, Any]] | None = None,
+    current_audit: list[dict[str, Any]] | None = None,
+    legacy_audit: list[dict[str, Any]] | None = None,
+) -> MergePlan:
+    plan = MergePlan()
+    resolve_user = _merge_users(plan, current_users, legacy_users)
+
+    resolve_event, events_by_id, inserted_event_ids = _merge_events(plan, current_events, legacy_events, resolve_user)
+
+    _merge_days(plan, current_days, legacy_days, resolve_event, events_by_id, inserted_event_ids)
+
+    _merge_assignments(plan, current_assignments, legacy_assignments, resolve_event, resolve_user)
+
+    kept_sessions = _merge_sessions(plan, current_sessions, legacy_sessions, resolve_event, resolve_user)
+
+    kept_mentions = _merge_mentions(plan, current_mentions, legacy_mentions, kept_sessions)
+
+    _merge_adjustments(plan, current_adjustments, legacy_adjustments, kept_mentions, resolve_user)
+
+    _copy_by_id(plan.template_inserts, current_templates or [], legacy_templates or [], rewrite=lambda row: {
+        **row,
+        "created_by_id": resolve_user(row.get("created_by_id")),
+    })
+    _merge_logos(plan, current_logos, legacy_logos, current_event_logos, legacy_event_logos, resolve_event)
+
+    _merge_checklists(plan, current_checklists, legacy_checklists, resolve_event, resolve_user)
+
+    _merge_history(plan, current_notifications, legacy_notifications, current_audit, legacy_audit, resolve_user)
 
     return plan
 

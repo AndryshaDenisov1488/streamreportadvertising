@@ -50,7 +50,6 @@ from app.services.recovery_links_20261113 import (
     DAY_COLUMNS,
     EVENT_COLUMNS,
     LEGACY_REQUIRED_COLUMNS,
-    MIGRATION_VERSION,
     USER_COLUMNS,
     RecoveryPlan,
     build_recovery_plan,

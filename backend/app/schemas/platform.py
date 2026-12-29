@@ -33,8 +33,8 @@ class InviteCreate(BaseModel):
     full_name: str = Field(min_length=3, max_length=200)
 
     @field_validator("full_name")
-    @classmethod
-    def full_name_has_surname_and_given_name(cls, value: str) -> str:
+    @staticmethod
+    def full_name_has_surname_and_given_name(value: str) -> str:
         text = " ".join(value.split())
         parts = text.split(" ")
         if len(parts) < 2:

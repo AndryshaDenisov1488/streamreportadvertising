@@ -346,25 +346,7 @@ async def _ensure_day_rows(
             )
 
 
-async def sync_tournaments_from_ffkm_admin(
-    session: AsyncSession,
-    *,
-    client: FfkmAdminClient | None = None,
-) -> SyncStats:
-    settings = get_settings()
-    stats = SyncStats()
-    api = client or FfkmAdminClient()
-    from_date = parse_sync_from_date()
-
-    try:
-        items = await api.iter_all_tournaments()
-    except FfkmAdminClientError as exc:
-        stats.errors.append(str(exc))
-        logger.warning("ffkm tournament sync failed: %s", exc)
-        return stats
-
-    stats.fetched = len(items)
-
+def _eligible_tournaments(items, from_date, stats):
     eligible_items: list[dict[str, Any]] = []
 
     for item in items:
@@ -395,19 +377,10 @@ async def sync_tournaments_from_ffkm_admin(
         except Exception as exc:  # noqa: BLE001 — собираем ошибки по элементам
             stats.errors.append(f"item filter error: {exc}")
             logger.exception("ffkm tournament filter failed")
+    return eligible_items
 
-    try:
-        # Prefer an existing manually created event before creating a new row
-        # for the same unique ffkm_admin_tournament_id.
-        stats.linked_manual = await link_manual_stream_events(
-            session, eligible_items, from_date=from_date
-        )
-    except Exception as exc:  # noqa: BLE001
-        stats.errors.append(f"link manual: {exc}")
-        logger.exception("ffkm manual link failed")
-        await session.rollback()
-        return stats
 
+async def _apply_tournaments(session, eligible_items, stats):
     for item in eligible_items:
         try:
             tournament_id = int(item["id"])
@@ -465,6 +438,42 @@ async def sync_tournaments_from_ffkm_admin(
         except Exception as exc:  # noqa: BLE001 — собираем ошибки по элементам
             stats.errors.append(f"item error: {exc}")
             logger.exception("ffkm tournament sync item failed")
+
+
+async def sync_tournaments_from_ffkm_admin(
+    session: AsyncSession,
+    *,
+    client: FfkmAdminClient | None = None,
+) -> SyncStats:
+    settings = get_settings()
+    stats = SyncStats()
+    api = client or FfkmAdminClient()
+    from_date = parse_sync_from_date()
+
+    try:
+        items = await api.iter_all_tournaments()
+    except FfkmAdminClientError as exc:
+        stats.errors.append(str(exc))
+        logger.warning("ffkm tournament sync failed: %s", exc)
+        return stats
+
+    stats.fetched = len(items)
+
+    eligible_items = _eligible_tournaments(items, from_date, stats)
+
+    try:
+        # Prefer an existing manually created event before creating a new row
+        # for the same unique ffkm_admin_tournament_id.
+        stats.linked_manual = await link_manual_stream_events(
+            session, eligible_items, from_date=from_date
+        )
+    except Exception as exc:  # noqa: BLE001
+        stats.errors.append(f"link manual: {exc}")
+        logger.exception("ffkm manual link failed")
+        await session.rollback()
+        return stats
+
+    await _apply_tournaments(session, eligible_items, stats)
 
     await session.commit()
 

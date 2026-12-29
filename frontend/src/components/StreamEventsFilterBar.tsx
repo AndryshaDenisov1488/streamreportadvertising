@@ -63,8 +63,3 @@ export const StreamEventsFilterBar: React.FC<Props> = ({
     </Space>
   )
 }
-
-// Legacy export for report modals that still use date ranges
-export type StreamRangePreset = 'month' | 'upcoming' | 'next_month' | 'season'
-
-export { defaultManagerRange, upcomingRange } from '@/utils/streamEventFilters'

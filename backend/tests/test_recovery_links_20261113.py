@@ -18,13 +18,11 @@ from app.services.recovery_links_20261113 import (
     TournamentIdConflictError,
     build_recovery_plan,
     business_date,
-    day_index_for_business_date,
     deterministic_day_id,
 )
 from scripts.recovery_links_20261113 import (
     adapt,
     assert_postapply_invariant,
-    check_columns,
     plan_sha256,
     sync_url,
 )

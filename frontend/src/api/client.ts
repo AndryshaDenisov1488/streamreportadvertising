@@ -18,7 +18,7 @@ type FetchOptions = RequestInit & {
   timeoutMessage?: string
 }
 
-export const getOrCreateRequestId = (): string => {
+const getOrCreateRequestId = (): string => {
   try {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) {
       return crypto.randomUUID()
@@ -141,28 +141,6 @@ export const triggerBlobDownload = (blob: Blob, filename: string) => {
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
-}
-
-export const uploadLogoRequest = async (file: File) => {
-  const form = new FormData()
-  form.append('file', file)
-  const res = await fetchWithAuthRetry(`${API_BASE}/logos/upload`, {
-    method: 'POST',
-    body: form,
-  })
-  if (!res.ok) {
-    let detail = res.statusText
-    try {
-      const errJson = (await res.json()) as { detail?: unknown }
-      if (errJson?.detail) {
-        detail = typeof errJson.detail === 'string' ? errJson.detail : JSON.stringify(errJson.detail)
-      }
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail)
-  }
-  return (await res.json()) as import('@/api/types').LogoLibraryItemOut
 }
 
 /** Несколько файлов за один запрос (медиатека логотипов) */

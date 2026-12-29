@@ -112,8 +112,8 @@ class Settings(BaseSettings):
     smtp_use_ssl: bool = False
 
     @field_validator("jwt_secret", mode="before")
-    @classmethod
-    def _strip_jwt_secret(cls, value: object) -> object:
+    @staticmethod
+    def _strip_jwt_secret(value: object) -> object:
         if isinstance(value, str):
             return value.strip()
         return value

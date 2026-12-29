@@ -40,10 +40,10 @@ export const inferStreamCategory = (ev: StreamEventListOut): StreamCategory => {
 export const categoryLabel = (cat: StreamCategory): string =>
   STREAM_CATEGORY_OPTIONS.find((o) => o.value === cat)?.label ?? cat
 
-export const eventEndDay = (ev: StreamEventListOut): Dayjs =>
+const eventEndDay = (ev: StreamEventListOut): Dayjs =>
   dayjs(ev.start_date).add(Math.max(ev.duration_days, 1) - 1, 'day')
 
-export const eventOverlapsRange = (
+const eventOverlapsRange = (
   ev: StreamEventListOut,
   rangeStart: Dayjs,
   rangeEnd: Dayjs,
@@ -53,7 +53,7 @@ export const eventOverlapsRange = (
   return !end.isBefore(rangeStart, 'day') && !start.isAfter(rangeEnd, 'day')
 }
 
-export const sortEventsUpcoming = (events: StreamEventListOut[], today = dayjs()): StreamEventListOut[] => {
+const sortEventsUpcoming = (events: StreamEventListOut[], today = dayjs()): StreamEventListOut[] => {
   const todayStart = today.startOf('day')
   return [...events].sort((a, b) => {
     const aStart = dayjs(a.start_date).startOf('day')
@@ -102,11 +102,6 @@ export const filterStreamEvents = (
   })
   return sortEventsUpcoming(filtered, opts.today)
 }
-
-export const defaultManagerRange = (today = dayjs()): [Dayjs, Dayjs] => [
-  today.startOf('month'),
-  today.endOf('month'),
-]
 
 export const upcomingRange = (today = dayjs(), daysAhead = 60): [Dayjs, Dayjs] => [
   today.startOf('day'),

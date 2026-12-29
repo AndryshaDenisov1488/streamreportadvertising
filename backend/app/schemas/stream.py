@@ -47,8 +47,8 @@ class BroadcastActualStartBody(BaseModel):
     broadcast_session_id: uuid.UUID | None = None
 
     @field_validator("actual_started_at", mode="after")
-    @classmethod
-    def naive_as_moscow(cls, v: datetime) -> datetime:
+    @staticmethod
+    def naive_as_moscow(v: datetime) -> datetime:
         if v.tzinfo is None:
             return v.replace(tzinfo=MOSCOW_TZ)
         return v
@@ -72,8 +72,8 @@ class StreamEventUpdate(BaseModel):
     content_url: AnyHttpUrl | None = None
 
     @field_validator("content_url", mode="before")
-    @classmethod
-    def empty_content_url_to_none(cls, v: object) -> object:
+    @staticmethod
+    def empty_content_url_to_none(v: object) -> object:
         if v == "":
             return None
         return v

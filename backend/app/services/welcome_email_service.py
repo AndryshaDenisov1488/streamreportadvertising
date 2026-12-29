@@ -2,11 +2,9 @@
 
 import asyncio
 import html
-import smtplib
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 
 from app.core.config import get_settings
+from app.services.smtp_delivery import send_html_sync
 from app.models.enums import UserRole
 from app.services.email_html_layout import wrap_email_html
 
@@ -17,42 +15,6 @@ def role_label_ru(role: UserRole) -> str:
         UserRole.STREAM_MANAGER: "Менеджер стримов",
         UserRole.OPERATOR: "Оператор",
     }.get(role, role.value)
-
-
-def _send_welcome_sync(
-    *,
-    host: str,
-    port: int,
-    user: str,
-    password: str,
-    use_tls: bool,
-    use_ssl: bool,
-    from_addr: str,
-    to_addr: str,
-    subject: str,
-    body_html: str,
-) -> None:
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = from_addr
-    msg["To"] = to_addr
-    msg.attach(MIMEText(body_html, "html", "utf-8"))
-    if use_ssl:
-        with smtplib.SMTP_SSL(host, port, timeout=5) as smtp:
-            # DNS may return unreachable addresses: fail over quickly, allow time for delivery.
-            smtp.sock.settimeout(30)
-            if user and password:
-                smtp.login(user, password)
-            smtp.send_message(msg, from_addr=from_addr, to_addrs=[to_addr])
-    else:
-        with smtplib.SMTP(host, port, timeout=5) as smtp:
-            # DNS may return unreachable addresses: fail over quickly, allow time for delivery.
-            smtp.sock.settimeout(30)
-            if use_tls:
-                smtp.starttls()
-            if user and password:
-                smtp.login(user, password)
-            smtp.send_message(msg, from_addr=from_addr, to_addrs=[to_addr])
 
 
 async def send_welcome_email(
@@ -123,7 +85,7 @@ async def send_welcome_email(
     )
     subject = "Доступ к панели MainStream Ops"
     await asyncio.to_thread(
-        _send_welcome_sync,
+        send_html_sync,
         host=settings.smtp_host,
         port=settings.smtp_port,
         user=settings.smtp_user,

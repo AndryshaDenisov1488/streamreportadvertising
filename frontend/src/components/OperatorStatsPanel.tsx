@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom'
 
 import { apiFetch } from '@/api/client'
 
-export type OperatorStatsOverview = {
+type OperatorStatsOverview = {
   stat_date: string
   week_start: string
   week_end: string

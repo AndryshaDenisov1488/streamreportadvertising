@@ -14,7 +14,7 @@ from app.models.user import User
 from app.schemas.user import UserCreate, UserUpdate
 from app.services.audit_service import write_audit
 from app.services.welcome_email_service import send_welcome_email
-from app.utils.phone_ru import normalize_ru_mobile_phone
+from app.services.profile_service import apply_contact_fields
 
 log = logging.getLogger(__name__)
 
@@ -129,24 +129,7 @@ async def update_user(session: AsyncSession, *, actor_id: UUID, user_id: UUID, d
         if exists.scalar_one_or_none():
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email уже занят")
         user.email = data.email
-    if data.first_name is not None:
-        user.first_name = data.first_name
-    if data.last_name is not None:
-        user.last_name = data.last_name
-    if data.phone is not None:
-        trimmed = (data.phone or "").strip()
-        if not trimmed:
-            user.phone = None
-        else:
-            try:
-                user.phone = normalize_ru_mobile_phone(trimmed)
-            except ValueError as e:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(e) or "Некорректный номер телефона",
-                ) from e
-    if data.telegram is not None:
-        user.telegram = data.telegram or None
+    apply_contact_fields(user, data)
     if data.password is not None:
         if len(data.password) < 8:
             raise HTTPException(

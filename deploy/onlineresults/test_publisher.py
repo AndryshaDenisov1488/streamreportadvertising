@@ -323,7 +323,7 @@ class PublisherTest(unittest.TestCase):
         self.assertTrue((self.root / '2026-11-14_event').is_dir())
 
     def test_passthrough_is_never_hashed_moved_or_modified(self):
-        past = self.event('2026-2027/2026-11-14_past')
+        self.event('2026-2027/2026-11-14_past')
         live = self.event('2026-2027/2026-12-01_live')
         season = live.parent
         season.chmod(0o2775)

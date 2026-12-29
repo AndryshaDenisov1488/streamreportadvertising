@@ -636,16 +636,7 @@ async def delete_stream_event(session: AsyncSession, *, actor: User, stream_id: 
     await session.commit()
 
 
-async def lock_stream(
-    session: AsyncSession,
-    *,
-    actor: User,
-    stream_id: UUID,
-    assign_user_id: UUID | None,
-    day_indices: list[int] | None,
-) -> StreamEventDetailOut:
-    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
-    ev = await _get_event(session, stream_id)
+async def _lock_operator(session, actor, assign_user_id, ev):
     if actor.role == UserRole.STREAM_MANAGER:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
 
@@ -670,6 +661,91 @@ async def lock_stream(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Дни назначены операторам — «взять в работу» с пульта суперадмином недоступен",
             )
+    return target_operator_id
+
+
+async def _broadcast_for_realign(session, actor, stream_id, day_index, broadcast_session_id, ev):
+    query = (
+        select(BroadcastSession)
+        .options(selectinload(BroadcastSession.mentions).selectinload(SponsorMention.adjustments))
+        .where(BroadcastSession.stream_event_id == stream_id, BroadcastSession.day_index == day_index)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    )
+    if broadcast_session_id is not None:
+        query = query.where(BroadcastSession.id == broadcast_session_id)
+    sessions = (await session.scalars(query.order_by(BroadcastSession.id).limit(2))).all()
+    if len(sessions) > 1:
+        raise HTTPException(status_code=409, detail="На этот день несколько эфиров. Обновите страницу и выберите эфир.")
+    bs = sessions[0] if sessions else None
+    if not bs:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Эфир для этого дня не найден",
+        )
+
+    if bs.ended_at is not None:
+        if not _can_realign_ended_broadcast(actor, bs):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Недостаточно прав для правки времени начала этого завершённого эфира",
+            )
+        if actor.role == UserRole.OPERATOR:
+            latest = await session.scalar(
+                select(BroadcastSession.id)
+                .where(
+                    BroadcastSession.stream_event_id == stream_id,
+                    BroadcastSession.day_index == day_index,
+                    BroadcastSession.ended_at.is_not(None),
+                )
+                .order_by(BroadcastSession.ended_at.desc(), BroadcastSession.id.desc())
+                .limit(1)
+            )
+            if latest != bs.id:
+                raise HTTPException(status_code=403, detail="Оператор может править только последний завершённый эфир дня")
+    elif not _can_realign_broadcast_start(actor, ev, bs.operator_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    return bs
+
+
+def _check_mention_offsets(mentions, old_started, new_started_utc):
+    latest_allowed_start_utc: datetime | None = None
+    for m in mentions:
+        # new_start <= old_start + offset_sec, иначе offset станет отрицательным
+        c1 = old_started + timedelta(seconds=m.original_offset_sec)
+        c2 = old_started + timedelta(seconds=m.adjusted_offset_sec)
+        cand = c1 if c1 <= c2 else c2
+        if latest_allowed_start_utc is None or cand < latest_allowed_start_utc:
+            latest_allowed_start_utc = cand
+    for m in mentions:
+        for adj in m.adjustments:
+            c1 = old_started + timedelta(seconds=adj.previous_adjusted_sec)
+            c2 = old_started + timedelta(seconds=adj.new_adjusted_sec)
+            cand = c1 if c1 <= c2 else c2
+            if latest_allowed_start_utc is None or cand < latest_allowed_start_utc:
+                latest_allowed_start_utc = cand
+    if latest_allowed_start_utc is not None and new_started_utc > latest_allowed_start_utc:
+        latest_allowed_msk = format_moscow_datetime(latest_allowed_start_utc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Указанное время делает таймкоды отрицательными. "
+                f"Можно поставить старт не позже {latest_allowed_msk}."
+            ),
+        )
+
+
+async def lock_stream(
+    session: AsyncSession,
+    *,
+    actor: User,
+    stream_id: UUID,
+    assign_user_id: UUID | None,
+    day_indices: list[int] | None,
+) -> StreamEventDetailOut:
+    await session.execute(select(StreamEvent.id).where(StreamEvent.id == stream_id).with_for_update())
+    ev = await _get_event(session, stream_id)
+    target_operator_id = await _lock_operator(session, actor, assign_user_id, ev)
 
     want_days: list[int]
     if day_indices is None or len(day_indices) == 0:
@@ -951,46 +1027,7 @@ async def realign_broadcast_actual_start(
     if day_index > ev.duration_days:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="День вне длительности мероприятия")
 
-    query = (
-        select(BroadcastSession)
-        .options(selectinload(BroadcastSession.mentions).selectinload(SponsorMention.adjustments))
-        .where(BroadcastSession.stream_event_id == stream_id, BroadcastSession.day_index == day_index)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    )
-    if broadcast_session_id is not None:
-        query = query.where(BroadcastSession.id == broadcast_session_id)
-    sessions = (await session.scalars(query.order_by(BroadcastSession.id).limit(2))).all()
-    if len(sessions) > 1:
-        raise HTTPException(status_code=409, detail="На этот день несколько эфиров. Обновите страницу и выберите эфир.")
-    bs = sessions[0] if sessions else None
-    if not bs:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Эфир для этого дня не найден",
-        )
-
-    if bs.ended_at is not None:
-        if not _can_realign_ended_broadcast(actor, bs):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Недостаточно прав для правки времени начала этого завершённого эфира",
-            )
-        if actor.role == UserRole.OPERATOR:
-            latest = await session.scalar(
-                select(BroadcastSession.id)
-                .where(
-                    BroadcastSession.stream_event_id == stream_id,
-                    BroadcastSession.day_index == day_index,
-                    BroadcastSession.ended_at.is_not(None),
-                )
-                .order_by(BroadcastSession.ended_at.desc(), BroadcastSession.id.desc())
-                .limit(1)
-            )
-            if latest != bs.id:
-                raise HTTPException(status_code=403, detail="Оператор может править только последний завершённый эфир дня")
-    elif not _can_realign_broadcast_start(actor, ev, bs.operator_id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    bs = await _broadcast_for_realign(session, actor, stream_id, day_index, broadcast_session_id, ev)
 
     new_started_utc = _datetime_to_utc(actual_started_at)
     ended = bs.ended_at
@@ -1024,30 +1061,7 @@ async def realign_broadcast_actual_start(
         )
 
     mentions = list(bs.mentions)
-    latest_allowed_start_utc: datetime | None = None
-    for m in mentions:
-        # new_start <= old_start + offset_sec, иначе offset станет отрицательным
-        c1 = old_started + timedelta(seconds=m.original_offset_sec)
-        c2 = old_started + timedelta(seconds=m.adjusted_offset_sec)
-        cand = c1 if c1 <= c2 else c2
-        if latest_allowed_start_utc is None or cand < latest_allowed_start_utc:
-            latest_allowed_start_utc = cand
-    for m in mentions:
-        for adj in m.adjustments:
-            c1 = old_started + timedelta(seconds=adj.previous_adjusted_sec)
-            c2 = old_started + timedelta(seconds=adj.new_adjusted_sec)
-            cand = c1 if c1 <= c2 else c2
-            if latest_allowed_start_utc is None or cand < latest_allowed_start_utc:
-                latest_allowed_start_utc = cand
-    if latest_allowed_start_utc is not None and new_started_utc > latest_allowed_start_utc:
-        latest_allowed_msk = format_moscow_datetime(latest_allowed_start_utc)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Указанное время делает таймкоды отрицательными. "
-                f"Можно поставить старт не позже {latest_allowed_msk}."
-            ),
-        )
+    _check_mention_offsets(mentions, old_started, new_started_utc)
 
     for m in mentions:
         m.original_offset_sec += delta_sec

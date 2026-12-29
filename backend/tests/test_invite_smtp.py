@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock
 
 import pytest
-from app.services import invite_email_service as mail
+from app.services import smtp_delivery as mail
 
 
 @pytest.mark.parametrize("use_ssl", [False, True])
@@ -9,7 +9,7 @@ def test_invite_uses_fast_connect_and_longer_delivery_timeout(monkeypatch, use_s
     factory = MagicMock()
     smtp = factory.return_value.__enter__.return_value
     monkeypatch.setattr(mail.smtplib, "SMTP_SSL" if use_ssl else "SMTP", factory)
-    mail._send_invite_sync(host="smtp.example.test", port=465 if use_ssl else 587,
+    mail.send_html_sync(host="smtp.example.test", port=465 if use_ssl else 587,
                           user="sender", password="secret", use_tls=not use_ssl,
                           use_ssl=use_ssl, from_addr="Streaming Mainstream <info@ffkm.ru>",
                           to_addr="recipient@example.test", subject="Invite", body_html="<p>Invite</p>")

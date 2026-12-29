@@ -22,7 +22,7 @@ const Kbd: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <Typography.Text strong style={{ color: '#0284c7' }}>{children}</Typography.Text>
 )
 
-export const OperatorWorkGuide: React.FC = () => (
+const OperatorWorkGuide: React.FC = () => (
   <div>
     <Typography.Paragraph style={{ marginBottom: 8 }}>
       Смена в шести шагах: открыть турнир → взять свой день → скопировать ссылку и ключ в OBS → начать эфир →
@@ -72,7 +72,7 @@ export const OperatorWorkGuide: React.FC = () => (
   </div>
 )
 
-export const ManagerWorkGuide: React.FC = () => (
+const ManagerWorkGuide: React.FC = () => (
   <div>
     <Typography.Paragraph style={{ marginBottom: 8 }}>
       Менеджер готовит турнир. Эфир и отметки упоминаний делает оператор в своём пульте.

@@ -31,6 +31,48 @@ def require_reviewed_plan(document, reviewed_hash):
     return digest
 
 
+def _schedule_by_day(item, start, duration):
+    schedule = item.get("online_stream_schedule")
+    if isinstance(schedule, str):
+        schedule = json.loads(schedule) if schedule.strip() else []
+    if schedule is not None and not isinstance(schedule, list):
+        raise ValueError("invalid_schedule")
+    incoming = {}
+    if schedule:
+        for row in schedule:
+            day = date.fromisoformat(str(row.get("stream_date") or ""))
+            idx = (day - start).days + 1
+            if not 1 <= idx <= duration:
+                raise ValueError("date_out_of_range")
+            if idx in incoming:
+                raise ValueError("ambiguous_schedule")
+            incoming[idx] = public_url(row.get("online_stream_url"))
+    else:
+        # Department's legacy UI maps physical lines to days, including holes.
+        scalar = str(item.get("online_stream_url") or "")
+        lines = scalar.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if len(lines) > duration:
+            raise ValueError("legacy_out_of_range")
+        incoming = {i: public_url(value) for i, value in enumerate(lines, 1)}
+    return incoming
+
+
+def _day_updates(event, duration, incoming):
+    existing = {int(day["day_index"]): day["stream_url"] for day in event["days"]}
+    if len(existing) != len(event["days"]) or any(not 1 <= idx <= duration for idx in existing):
+        raise ValueError("invalid_local_days")
+    updates = []
+    event_conflicts = 0
+    for idx, url in sorted(incoming.items()):
+        if not url:
+            continue
+        old = existing.get(idx, "")
+        if old != url:
+            event_conflicts += bool(old)
+            updates.append({"day_index": idx, "stream_url": url})
+    return existing, updates, event_conflicts
+
+
 def build_plan(events, tournaments):
     """Inputs are public snapshots; reject an entire event on ambiguous input."""
     grouped = {}
@@ -50,40 +92,8 @@ def build_plan(events, tournaments):
                 duration = int(event["duration_days"])
                 if str(item.get("start_date", ""))[:10] != start.isoformat():
                     raise ValueError("start_date_mismatch")
-                schedule = item.get("online_stream_schedule")
-                if isinstance(schedule, str):
-                    schedule = json.loads(schedule) if schedule.strip() else []
-                if schedule is not None and not isinstance(schedule, list):
-                    raise ValueError("invalid_schedule")
-                incoming = {}
-                if schedule:
-                    for row in schedule:
-                        day = date.fromisoformat(str(row.get("stream_date") or ""))
-                        idx = (day - start).days + 1
-                        if not 1 <= idx <= duration:
-                            raise ValueError("date_out_of_range")
-                        if idx in incoming:
-                            raise ValueError("ambiguous_schedule")
-                        incoming[idx] = public_url(row.get("online_stream_url"))
-                else:
-                    # Department's legacy UI maps physical lines to days, including holes.
-                    scalar = str(item.get("online_stream_url") or "")
-                    lines = scalar.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-                    if len(lines) > duration:
-                        raise ValueError("legacy_out_of_range")
-                    incoming = {i: public_url(value) for i, value in enumerate(lines, 1)}
-                existing = {int(day["day_index"]): day["stream_url"] for day in event["days"]}
-                if len(existing) != len(event["days"]) or any(not 1 <= idx <= duration for idx in existing):
-                    raise ValueError("invalid_local_days")
-                updates = []
-                event_conflicts = 0
-                for idx, url in sorted(incoming.items()):
-                    if not url:
-                        continue
-                    old = existing.get(idx, "")
-                    if old != url:
-                        event_conflicts += bool(old)
-                        updates.append({"day_index": idx, "stream_url": url})
+                incoming = _schedule_by_day(item, start, duration)
+                existing, updates, event_conflicts = _day_updates(event, duration, incoming)
                 conflicts += event_conflicts
                 merged = {**existing, **{idx: url for idx, url in incoming.items() if url}}
                 if any(merged.values()):

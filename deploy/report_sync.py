@@ -279,9 +279,7 @@ def equivalent(a, b):
     )
 
 
-def changes(old, cal, air, today, items):
-    current, previous, _ = old
-    req = []
+def _existing_calendar_rows(current, cal, items, req):
     seen = set()
     for num, row in enumerate(current, 2):
         v = norm(row, 22)
@@ -311,6 +309,13 @@ def changes(old, cal, air, today, items):
         extra = [new or prior for new, prior in zip(x[6:], v[14:18])]
         if v[14:18] != extra:
             req.append(update(CAL, num, 14, [extra]))
+    return seen
+
+
+def changes(old, cal, air, today, items):
+    current, previous, _ = old
+    req = []
+    seen = _existing_calendar_rows(current, cal, items, req)
     n = len(current) + 2
     for key in sorted(cal.keys() - seen, key=lambda k: cal[k][0]):
         x = cal[key]

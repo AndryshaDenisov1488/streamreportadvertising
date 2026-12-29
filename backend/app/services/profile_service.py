@@ -8,14 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.user import User
 from app.schemas.profile import ProfileUpdate
+from app.schemas.user import UserUpdate
 from app.utils.phone_ru import normalize_ru_mobile_phone
 
 
-async def update_profile(session: AsyncSession, *, user_id: uuid.UUID, data: ProfileUpdate) -> User:
-    result = await session.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
+def apply_contact_fields(user: User, data: ProfileUpdate | UserUpdate) -> None:
     if data.first_name is not None:
         user.first_name = data.first_name
     if data.last_name is not None:
@@ -34,6 +31,14 @@ async def update_profile(session: AsyncSession, *, user_id: uuid.UUID, data: Pro
                 ) from e
     if data.telegram is not None:
         user.telegram = data.telegram or None
+
+
+async def update_profile(session: AsyncSession, *, user_id: uuid.UUID, data: ProfileUpdate) -> User:
+    result = await session.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
+    apply_contact_fields(user, data)
     if data.onboarding_completed is not None:
         user.onboarding_completed = data.onboarding_completed
     if data.suggest_password_change is not None:
