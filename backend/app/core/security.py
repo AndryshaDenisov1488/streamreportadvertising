@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from app.core.config import get_settings
 
@@ -45,7 +45,7 @@ def decode_token(token: str) -> dict[str, Any]:
 def decode_token_safe(token: str) -> dict[str, Any] | None:
     try:
         return decode_token(token)
-    except JWTError:
+    except jwt.InvalidTokenError:
         return None
 
 

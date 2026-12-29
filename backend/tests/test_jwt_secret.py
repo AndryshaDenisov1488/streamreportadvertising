@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -101,3 +103,24 @@ class TestJwtSecretSettings:
         source = inspect.getsource(config_module.Settings)
         assert 'jwt_secret: str = "change-me"' not in source
         assert 'jwt_secret: str = "secret"' not in source
+
+
+def test_login_tokens_round_trip_and_expiration():
+    from app.core.security import (
+        create_access_token,
+        create_refresh_token_payload,
+        decode_token_safe,
+    )
+
+    subject = str(uuid4())
+    token = create_access_token(subject=subject, role="operator")
+    access = decode_token_safe(token)
+    assert access["type"] == "access"
+    assert access["sub"] == subject
+    assert access["role"] == "operator"
+    refresh, identifier, _expires = create_refresh_token_payload()
+    claims = decode_token_safe(refresh)
+    assert claims["type"] == "refresh"
+    assert claims["jti"] == identifier
+    expired = create_access_token(subject=subject, role="operator", expires_delta=timedelta(minutes=-1))
+    assert decode_token_safe(expired) is None

@@ -11,11 +11,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import ExpiredSignatureError, JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.media_urls import (
     ALLOWED_MEDIA_KINDS,
     guess_safe_media_type,
@@ -23,7 +21,7 @@ from app.core.media_urls import (
     resolve_upload_file,
     verify_media_signature,
 )
-from app.core.security import parse_uuid
+from app.core.security import decode_token_safe, parse_uuid
 from app.db.session import get_db
 from app.models.user import User
 
@@ -50,15 +48,7 @@ async def _user_from_bearer(
     credentials: HTTPAuthorizationCredentials,
     session: AsyncSession,
 ) -> Optional[User]:
-    settings = get_settings()
-    try:
-        payload = jwt.decode(
-            credentials.credentials,
-            settings.jwt_secret,
-            algorithms=[settings.jwt_algorithm],
-        )
-    except (ExpiredSignatureError, JWTError):
-        return None
+    payload = decode_token_safe(credentials.credentials)
     if not payload or payload.get("type") != "access":
         return None
     sub = payload.get("sub")
