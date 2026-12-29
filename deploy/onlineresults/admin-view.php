@@ -54,7 +54,7 @@ small { display:block; overflow-wrap:anywhere }
 <header><strong>OnlineResults</strong><a href="/">К каталогу ↗</a></header>
 <main>
 <h1>Управление табло</h1>
-<p>Скрытые табло можно вернуть в каталог. Файлы на сервере сохраняются.</p>
+<p>Скрытое табло исчезает только из каталога. По прямой ссылке табло и его файлы по-прежнему доступны всем.</p>
 <?php if ($notice !== ''): ?>
 <p class="notice" role="status"><?= $escape($notice) ?></p>
 <?php endif ?>
@@ -115,7 +115,10 @@ filters.hidden = false;
 filters.addEventListener('input', applyFilters);
 document.addEventListener('submit', event => {
     const title = event.target.closest('article').querySelector('h2').textContent;
-    if (!confirm(event.target.querySelector('button').textContent + ' табло «' + title + '»?')) {
+    const message = event.target.querySelector('button').value === 'hide'
+        ? 'Скрыть табло «' + title + '» из каталога? Прямая ссылка останется доступна всем.'
+        : 'Вернуть табло «' + title + '» в каталог?';
+    if (!confirm(message)) {
         event.preventDefault();
         return;
     }

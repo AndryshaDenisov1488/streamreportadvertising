@@ -29,12 +29,6 @@ if (!is_readable(STATE)) {
     exit;
 }
 
-if (isset($_SERVER['BOARD_FILE'])) {
-    $file = $_SERVER['BOARD_FILE'];
-    http_response_code(realpath($file) !== dirname(__DIR__) && file_exists($file) && isHidden($file) ? 403 : 204);
-    exit;
-}
-
 if (($_SERVER['BOARD_ADMIN'] ?? '') !== '1') {
     return;
 }
@@ -72,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         http_response_code(500);
         exit('Не удалось сохранить изменение. Попробуйте ещё раз.');
     }
-    $_SESSION['notice'] = ($action === 'hide' ? 'Скрыто — ' : 'Опубликовано — ') . $path;
+    $_SESSION['notice'] = ($action === 'hide' ? 'Табло скрыто из каталога — ' : 'Табло возвращено в каталог — ') . $path;
     header('Location: /admin', true, 303);
     exit;
 }
